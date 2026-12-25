@@ -124,6 +124,17 @@ class LoopTests(Base):
         self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, SAVE, ANSWER, query="HN, no blogs"))
         self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, ANSWER, query="what's new?"))
 
+    async def test_feeds_named_in_the_question(self):
+        self.assertEqual(agent.named_feeds("Check OpenAI, Google DeepMind, Simon Willison, Zvi and Ben’s Bites"),
+                         ["simon_willison", "zvi", "bens_bites", "openai", "deepmind"])
+        self.assertEqual(agent.named_feeds("latest AI news about training data"), [])
+        self.site = lambda request: (httpx.Response(200, json=HN) if "algolia" in request.url.host
+                                     else httpx.Response(200, content=FEED))
+        feeds = '{"tool_name": "get_feed_posts", "tool_arguments": {"sources": ["zvi"]}}'
+        rest = feeds.replace("zvi", "openai")
+        self.assertIsNotNone(await self.run_replies(SEARCH, feeds, SAVE, rest, SAVE, ANSWER, query="HN, Zvi, OpenAI"))
+        self.assertIn("get_feed_posts for openai (at most 5 per call)", self.prompts[3])
+
     async def test_report(self):
         def site(request):
             if "algolia" in request.url.host:
