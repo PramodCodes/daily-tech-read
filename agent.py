@@ -284,9 +284,12 @@ def read_feed(source: dict, content: bytes, limit: int) -> list:
     """The newest posts in one downloaded feed."""
     posts = []
     for entry in feedparser.parse(content).entries:
-        # Some podcast episodes have no page link, only an audio file
+        # Some podcast episodes have no page link, or only link to the show's homepage.
+        # Use the audio file then, so that two episodes never share one link.
         audio = entry.enclosures[0].get("href") if entry.get("enclosures") else None
-        url = entry.get("link") or audio or ""
+        url = entry.get("link") or ""
+        if audio and not re.search(r"[/?]", normalize_url(url)):
+            url = audio
         title = clean(entry.get("title"))
         if title and url.startswith("http"):
             when = entry.get("published_parsed") or entry.get("updated_parsed")

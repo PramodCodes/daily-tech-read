@@ -169,6 +169,14 @@ class ToolTests(Base):
         self.assertEqual(result["posts"][0]["summary"], "Hi & bye")
         self.assertIn("OpenAI News refused", result["errors"][0])
 
+    async def test_episodes_that_link_to_the_homepage_use_their_audio_link(self):
+        episode = '<item><title>{0}</title><link>{1}</link><enclosure url="https://audio.com/{0}.mp3"/></item>'
+        feed = "<rss version='2.0'><channel>" + episode.format("one", "https://show.com/") + episode.format(
+            "two", "") + episode.format("three", "https://show.com/ep3") + "</channel></rss>"
+        posts = agent.read_feed({"name": "Show"}, feed.encode(), 5)
+        self.assertEqual([post["url"] for post in posts],
+                         ["https://audio.com/one.mp3", "https://audio.com/two.mp3", "https://show.com/ep3"])
+
     async def test_network_error_is_retried_twice(self):
         def fail(request):
             raise httpx.ConnectError("down")
