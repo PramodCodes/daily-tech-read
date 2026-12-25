@@ -1,0 +1,4 @@
+google-genai>=3.12
+python-dotenv
+httpx
+feedparser
