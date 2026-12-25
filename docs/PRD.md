@@ -205,6 +205,7 @@ LLM replies can't be trusted as they are, so plain Python code checks each one. 
 | Valid JSON with neither `tool_name` nor `answer` | Repeat the two allowed formats |
 | Unknown tool name | List the available tools |
 | Missing, extra or wrong-type arguments | Say which argument is wrong and what it should be |
+| An answer when items were found but not saved | "Save the items first with save_to_daily_file." |
 | Exactly the same tool call as before | "You already have this result. Use it, or try something different." |
 
 After 3 bad replies in a row the agent stops and prints the history, so it can't use up the free quota on a stuck conversation.
