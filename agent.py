@@ -48,8 +48,10 @@ MAX_RETRIES = 2           # waits 2s, then 4s
 MAX_BAD_REPLIES = 3       # in a row, then the agent stops
 
 DIGEST_FOLDER = FOLDER / "digests"
+# Feed id -> its line in sources.json. Add a feed there, no code change needed.
 SOURCES = {s["id"]: s for s in json.loads((FOLDER / "sources.json").read_text(encoding="utf-8"))}
 
+# No key means no client. The tools and tests still work, and running the agent explains what to do.
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 DEFAULT_QUERY = (
@@ -65,12 +67,16 @@ class LLMError(Exception):
     """The LLM can't be reached, so the agent has to stop."""
 
 
-llm_calls = 0
-last_llm_start = None
+llm_calls = 0          # calls made in this run, retries included
+last_llm_start = None  # when the last call started
 
 
 async def wait_for_llm_gap():
-    """Wait until LLM_GAP_SECONDS have passed since the last LLM call started."""
+    """Wait until LLM_GAP_SECONDS have passed since the last LLM call started.
+
+    This helps to stay inside Gemini's free tier. The first call doesn't wait,
+    and time already spent on tools counts towards the gap.
+    """
     global last_llm_start
     if last_llm_start is not None:
         wait = last_llm_start + LLM_GAP_SECONDS - time.monotonic()
@@ -81,18 +87,26 @@ async def wait_for_llm_gap():
 
 
 def rate_limit_wait(error_text: str) -> float:
-    """How long a 429 error asks us to wait, or 30 seconds if it doesn't say."""
+    """Read how many seconds a "429 too many requests" error asks us to wait.
+
+    Returns 30 if the error doesn't say. One second is added to be safe.
+    """
     match = re.search(r"retryDelay\W+([\d.]+)s|retry in ([\d.]+)s", error_text)
     return float(match.group(1) or match.group(2)) + 1 if match else 30
 
 
 async def call_llm(prompt: str) -> str:
-    """Send a prompt to Gemini and return the text response."""
+    """Send a prompt to Gemini and return its reply as text ("" if it was empty).
+
+    Timeouts, lost connections, server errors and rate limits are retried up to
+    MAX_RETRIES times. Raises LLMError when retrying won't help, for example with
+    a wrong API key or a used-up daily quota.
+    """
     global llm_calls
     for attempt in range(MAX_RETRIES + 1):
         await wait_for_llm_gap()
         llm_calls += 1
-        wait = 2 * 2**attempt
+        wait = 2 * 2**attempt  # 2s, then 4s
         try:
             response = await asyncio.wait_for(
                 client.aio.models.generate_content(model=GEMINI_MODEL, contents=prompt),
@@ -100,6 +114,7 @@ async def call_llm(prompt: str) -> str:
             )
             return response.text or ""
         except errors.APIError as e:
+            # Gemini answered with an error. Decide if it is worth retrying.
             if e.code == 429 and "PerDay" in str(e):
                 raise LLMError("Gemini's daily free quota is used up. It resets at midnight Pacific time.")
             if e.code == 429:
@@ -115,6 +130,7 @@ async def call_llm(prompt: str) -> str:
         except (httpx2.TransportError, OSError) as e:
             problem = f"network error ({type(e).__name__})"
 
+        # Only problems worth retrying get this far
         if attempt == MAX_RETRIES:
             raise LLMError(f"Gemini could not be reached: {problem}. Try again later.")
         print(f"  [Gemini: {problem}, retry {attempt + 1} of {MAX_RETRIES} in {wait:.0f}s]")
@@ -182,6 +198,7 @@ IMPORTANT RULES:
 
 
 def build_system_prompt() -> str:
+    """Fill in today's date and the feed ids from sources.json."""
     return (SYSTEM_PROMPT
             .replace("<TODAY>", f"{date.today():%A, %Y-%m-%d}")
             .replace("<SOURCE_IDS>", ", ".join(SOURCES)))
@@ -199,24 +216,36 @@ class SourceError(Exception):
 
 
 def to_json(data) -> str:
-    # The encode/decode step drops broken characters that would crash a later request
+    """Turn a tool result into JSON text for the LLM, keeping letters like é readable.
+
+    The encode/decode step replaces broken characters that would crash a later request.
+    """
     return json.dumps(data, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8")
 
 
 def clean(text, limit: int = 200) -> str:
-    """Turn text from a website into one short plain line."""
+    """Turn text from a website into one short plain line.
+
+    Removes HTML tags, line breaks and extra spaces, then cuts it to `limit`
+    characters. Short results matter because they are resent on every LLM call.
+    """
     text = re.sub(r"</?[a-zA-Z!][^>]*>", " ", text or "")
     text = " ".join(html.unescape(text).split())
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
 def normalize_url(url: str) -> str:
-    """Two links to the same page give the same text here."""
+    """Shorten a link so that two links to the same page become equal.
+
+    Ignores http/https, "www.", a trailing slash, "#..." and "utm_..." tracking.
+    Example: "https://www.a.com/x/?utm_source=y#top" becomes "a.com/x".
+    """
     url = re.sub(r"^(https?://)?(www\.)?", "", url.strip(), flags=re.IGNORECASE)
     try:
         parts = urlsplit("//" + url)
     except ValueError:
         return url
+    # Keep real parameters like ?id=123, drop tracking ones
     query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
              if not k.lower().startswith("utm_")]
     link = parts.netloc.lower() + parts.path.rstrip("/")
@@ -234,6 +263,10 @@ invented_links = set()
 
 
 def remember(title: str, url: str, source: str, summary: str):
+    """Store an item a tool returned, so its link counts as real from now on.
+
+    If two tools return the same link, the first item stays and gets both sources.
+    """
     item = known_items.setdefault(normalize_url(url), {
         "title": title.lstrip("⭐ "), "url": url, "sources": [], "summary": summary, "top_pick": False,
     })
@@ -243,19 +276,32 @@ def remember(title: str, url: str, source: str, summary: str):
 
 
 def source_failed(name: str, problem: str) -> SourceError:
-    """Note the failure for the report, and build the error for the LLM."""
+    """Note the failure for the run report, and build the error for the LLM.
+
+    Returns the error instead of raising it, so callers write `raise source_failed(...)`.
+    """
     if source_status.get(name) != "worked":  # it may have worked earlier in this run
         source_status[name] = f"FAILED: {problem.split('. Use')[0]}"
     return SourceError(f"{name} {problem}")
 
 
 def check_int(name: str, value, low: int, high: int):
+    """Raise BadCall unless value is a whole number from low to high.
+
+    type() is used and not isinstance(), because Python counts True as an int.
+    """
     if type(value) is not int or not low <= value <= high:
         raise BadCall(f"{name} must be an integer from {low} to {high}. Got {value!r}.")
 
 
 async def fetch(name: str, url: str, params: dict | None = None) -> httpx.Response:
-    """Download one page, with a timeout and retries. Raises SourceError if it fails."""
+    """Download one page, with a timeout and retries.
+
+    name is the source's name, used in messages and in the run report.
+    Timeouts, network errors and server errors (5xx) are retried. A rate limit or
+    another refusal (4xx) is not, because asking again won't help.
+    Raises SourceError if the page can't be downloaded.
+    """
     async with httpx.AsyncClient(follow_redirects=True, headers={"User-Agent": "news-reader/1.0"}) as http:
         for attempt in range(MAX_RETRIES + 1):
             try:
@@ -284,6 +330,7 @@ async def fetch(name: str, url: str, params: dict | None = None) -> httpx.Respon
 
 
 async def fetch_json(name: str, url: str, params: dict):
+    """Download a page with fetch() and read it as JSON. Raises SourceError if it isn't JSON."""
     response = await fetch(name, url, params)
     try:
         return response.json()
@@ -299,7 +346,10 @@ async def fetch_json(name: str, url: str, params: dict):
 # turns that into the same kind of message.
 # ============================================================
 def read_feed(source: dict, content: bytes, limit: int) -> list:
-    """The newest posts in one downloaded feed."""
+    """Return the newest posts in one downloaded feed, newest first.
+
+    Raises SourceError if the feed has no post with both a title and a link.
+    """
     posts = []
     for entry in feedparser.parse(content).entries:
         # Some podcast episodes have no page link, or only link to the show's homepage.
@@ -325,15 +375,24 @@ def read_feed(source: dict, content: bytes, limit: int) -> list:
 
 
 async def get_feed_posts(sources: list, limit: int = 3) -> str:
-    """Get the newest posts from up to 5 feeds, all downloaded at the same time."""
+    """Tool: get the newest posts from up to 5 feeds, all downloaded at the same time.
+
+    sources: 1 to 5 ids from sources.json, like ["simon_willison", "zvi"]
+    limit: posts per source, 1 to 5
+    Returns JSON: {"posts": [...], "errors": [...]}. One failed feed doesn't lose
+    the others. If every feed failed, it raises SourceError.
+    """
     if not isinstance(sources, list) or not 1 <= len(sources) <= 5:
         raise BadCall(f'sources must be a list of 1 to 5 ids, like ["simon_willison", "zvi"]. Got {sources!r}.')
+    # Check everything before downloading anything
     for source_id in sources:
         if not isinstance(source_id, str) or source_id not in SOURCES:
             raise BadCall(f"Unknown source {source_id!r}. Use one of: {', '.join(SOURCES)}.")
     check_int("limit", limit, 1, 5)
 
+    # dict.fromkeys drops repeated ids and keeps the order
     chosen = [SOURCES[source_id] for source_id in dict.fromkeys(sources)]
+    # return_exceptions=True: a failed download comes back as an error in the list
     downloads = await asyncio.gather(
         *(fetch(source["name"], source["url"]) for source in chosen), return_exceptions=True)
 
@@ -354,7 +413,13 @@ async def get_feed_posts(sources: list, limit: int = 3) -> str:
 
 
 async def search_hn_stories(keyword: str, hours: int) -> str:
-    """Search recent Hacker News stories"""
+    """Tool: search recent Hacker News stories.
+
+    keyword: one or two words, like "agent"
+    hours: how far back to look, 1 to 168 (one week)
+    Returns JSON: a list of {title, points, comments, url}, or an error with a
+    suggestion if nothing matched.
+    """
     if not isinstance(keyword, str) or not keyword.strip():
         raise BadCall(f'keyword must be one or two words, like "agent". Got {keyword!r}.')
     check_int("hours", hours, 1, 168)
@@ -385,9 +450,14 @@ async def search_hn_stories(keyword: str, hours: int) -> str:
 
 
 async def get_hf_trending_papers(limit: int = 5) -> str:
-    """Get the most upvoted of the latest Hugging Face daily papers"""
+    """Tool: get the most upvoted of the latest Hugging Face daily papers.
+
+    limit: how many papers, 1 to 20
+    Returns JSON: a list of {title, upvotes, summary, url}.
+    """
     check_int("limit", limit, 1, 20)
 
+    # Get more than needed, then keep the most upvoted ones
     data = await fetch_json("Hugging Face Papers", "https://huggingface.co/api/daily_papers", {"limit": 50})
     papers = [{
         "title": clean(entry["paper"]["title"]),
@@ -405,7 +475,13 @@ async def get_hf_trending_papers(limit: int = 5) -> str:
 
 
 async def get_new_github_repos(topic: str, days: int) -> str:
-    """Find the most-starred GitHub repos created recently"""
+    """Tool: find the most-starred GitHub repos created recently.
+
+    topic: a GitHub topic, like "ai-agents"
+    days: how far back to look, 1 to 30
+    Returns JSON: a list of {name, stars, description, url}, or an error with a
+    suggestion if nothing matched.
+    """
     if not isinstance(topic, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", topic):
         raise BadCall(f'topic must be lowercase words joined by "-", like "ai-agents" or "llm". Got {topic!r}.')
     check_int("days", days, 1, 30)
@@ -430,9 +506,16 @@ async def get_new_github_repos(topic: str, days: int) -> str:
 
 
 async def save_to_daily_file(items: list) -> str:
-    """Merge the chosen items into today's results file"""
+    """Tool: merge the chosen items into today's results file.
+
+    items: a list of {"url": ..., "top_pick": true or false}
+    The LLM only sends links. Titles, sources and summaries come from known_items,
+    so the LLM can't change them, and a link no tool returned is rejected.
+    Returns JSON: {file, added, duplicates, total}.
+    """
     if not isinstance(items, list) or not items:
         raise BadCall('items must be a list with at least 1 item, like [{"url": "https://...", "top_pick": true}].')
+    # Check every item first, so a bad one means nothing is saved
     chosen = []
     for number, item in enumerate(items, 1):
         if not isinstance(item, dict) or not isinstance(item.get("url"), str):
@@ -446,6 +529,7 @@ async def save_to_daily_file(items: list) -> str:
                           "Use only links from tool results.")
         chosen.append({**known, "sources": list(known["sources"]), "top_pick": item["top_pick"]})
 
+    # Merge with what is already saved today, then rewrite the file
     path = DIGEST_FOLDER / f"{date.today()}.md"
     saved_before = merge_items(read_daily_file(path))
     merged = merge_items(saved_before + chosen)
@@ -469,8 +553,10 @@ tools = {
 # Daily file - one Markdown file per day, without duplicates
 # ============================================================
 def merge_items(items: list) -> list:
-    """Drop duplicates (same link or same title). The first one stays and
-    takes over the other's sources and top pick."""
+    """Return the items without duplicates (same link or same title).
+
+    The first one stays and takes over the other's sources and top pick.
+    """
     merged = []
     for item in items:
         for kept in merged:
@@ -480,13 +566,16 @@ def merge_items(items: list) -> list:
                 kept["sources"] += [s for s in item["sources"] if s not in kept["sources"]]
                 kept["top_pick"] = kept["top_pick"] or item["top_pick"]
                 break
-        else:
+        else:  # the loop found no duplicate
             merged.append(item)
     return merged
 
 
 def read_daily_file(path: Path) -> list:
-    """Read the items back from a results file. No file means no items."""
+    """Read the items back from a results file, the reverse of write_daily_file.
+
+    Returns an empty list if the file doesn't exist yet.
+    """
     items = []
     for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
         if line.startswith("## "):
@@ -507,6 +596,7 @@ def read_daily_file(path: Path) -> list:
 
 
 def write_daily_file(path: Path, items: list):
+    """Write all items to the results file as Markdown, one block per item."""
     lines = [f"# Daily Tech Read: {path.stem}", ""]
     for item in items:
         lines += [
@@ -526,28 +616,37 @@ def write_daily_file(path: Path, items: list):
 # ============================================================
 @dataclass
 class ToolResult:
+    """What run_tool returns: did it work, and the text to send back to the LLM."""
     ok: bool
     content: str
     bad_call: bool = False  # True if the LLM got the call wrong, False if a website failed
 
 
 async def run_tool(name: str, args: dict) -> ToolResult:
-    """Check the call, run the tool, and never crash."""
+    """Check the call, run the tool, and never crash.
+
+    Every problem becomes an {"error": ...} message, which goes back to the LLM
+    so it can fix the call or try something else.
+    """
     try:
         tool = tools.get(name) if isinstance(name, str) else None
         if tool is None:
             raise BadCall(f"Unknown tool {name!r}. Available: {', '.join(tools)}")
         if not isinstance(args, dict):
             raise BadCall(f"tool_arguments must be a JSON object. Got {args!r}.")
+        # Do the arguments fit the function? Finds missing and extra ones before running it.
         try:
             inspect.signature(tool).bind(**args)
         except TypeError as e:
             raise BadCall(f"Bad arguments for {name}: {e}. Expected {name}{inspect.signature(tool)}")
         return ToolResult(True, await tool(**args))
+    # The LLM made a mistake
     except BadCall as e:
         return ToolResult(False, to_json({"error": str(e)}), bad_call=True)
+    # A website failed, which is not the LLM's fault
     except SourceError as e:
         return ToolResult(False, to_json({"error": str(e)}))
+    # Anything unexpected, such as a website changing its data format
     except Exception as e:
         return ToolResult(False, to_json(
             {"error": f"{name} failed: {type(e).__name__}: {e}. Try a different tool."}))
@@ -557,8 +656,12 @@ async def run_tool(name: str, args: dict) -> ToolResult:
 # Response Parser - Handles messy LLM output
 # ============================================================
 def parse_llm_response(text: str) -> dict:
-    """Return the first JSON object in the reply. Raises ValueError with
-    a message for the LLM if there is none."""
+    """Return the first JSON object in the LLM's reply as a dictionary.
+
+    Handles code fences and extra text around the JSON. If the LLM wrote more after
+    its first object, such as a made-up tool result, that part is ignored.
+    Raises ValueError, with a message for the LLM, if there is no JSON object.
+    """
     # Remove markdown code fences if present
     text = re.sub(r"^```\w*\s*|\s*```$", "", text.strip())
     if not text:
@@ -579,10 +682,12 @@ def parse_llm_response(text: str) -> dict:
 
     if not isinstance(parsed, dict):
         raise ValueError("Please respond with one valid JSON object only. No markdown, no extra text.")
+    # Drop empty fields, so {"answer": "x", "tool_name": null} counts as an answer
     return {key: value for key, value in parsed.items() if value is not None}
 
 
 def is_plain_json(text: str) -> bool:
+    """True if the reply was clean JSON, False if the parser had to repair it."""
     try:
         json.loads(text)
         return True
@@ -593,6 +698,7 @@ def is_plain_json(text: str) -> bool:
 # ============================================================
 # Checking links in the final answer
 # ============================================================
+# Finds anything that starts like a link, up to a space, quote or bracket
 URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s<>\"`\[\]]+", re.IGNORECASE)
 
 
@@ -605,13 +711,15 @@ def split_url(text: str) -> tuple[str, str]:
 
 
 def unknown_links(answer: str) -> list:
-    """Links in the answer that no tool returned."""
+    """Return the links in the answer that no tool returned."""
     links = [split_url(found)[0] for found in URL_PATTERN.findall(answer)]
     return [link for link in links if normalize_url(link) not in known_items]
 
 
 def remove_unknown_links(answer: str) -> str:
+    """Replace links that no tool returned with a short note, and keep the rest of the text."""
     def replace(match):
+        """Keep a known link as it is, or swap an unknown one for the note."""
         url, rest = split_url(match.group())
         return match.group() if normalize_url(url) in known_items else "[link removed: not from a tool]" + rest
     return URL_PATTERN.sub(replace, answer)
@@ -621,19 +729,23 @@ def remove_unknown_links(answer: str) -> str:
 # The Agent Loop - This is where the magic happens
 # ============================================================
 def build_prompt(messages: list) -> str:
-    """Join the whole history. Each iteration, the LLM sees EVERYTHING that happened before."""
+    """Join the whole history into one text.
+
+    Each iteration, the LLM sees EVERYTHING that happened before.
+    """
     labels = {"system": "", "user": "User: ", "assistant": "Assistant: ", "tool": "Tool Result: "}
     return "".join(f"{labels[msg['role']]}{msg['content']}\n\n" for msg in messages)
 
 
 def print_history(messages: list):
+    """Print the start of every message, to help find out why a run failed."""
     print(f"\n{'=' * 60}\nFull conversation history:\n{'=' * 60}")
     for i, msg in enumerate(messages):
         print(f"[{i}] {msg['role']}: {msg['content'][:100]}...")
 
 
 def print_report():
-    """Which sources were read, and how good the LLM's replies were."""
+    """Print which sources were read, and how good the LLM's replies were."""
     print(f"\n{'=' * 60}\n  Run report\n{'=' * 60}")
     print("Sources used:")
     for name, status in source_status.items():
@@ -650,12 +762,19 @@ def print_report():
 
 
 async def run_agent(user_query: str, max_iterations: int = 10):
-    """
-    Run the agent loop:
+    """Run the agent loop:
     User query → LLM → [Tool call → Result → LLM]* → Final answer
+
+    Each pass makes one LLM call with the full history, then does one of three things:
+      1. Bad reply:    tell the LLM what was wrong and let it try again
+      2. Tool call:    run the tool and add its result to the history
+      3. Final answer: check it, then print and return it
+
+    Returns the answer, or None if the agent had to stop without one.
     """
     global llm_calls
     llm_calls = 0
+    # Start clean, so nothing from an earlier run counts
     for notes in (known_items, source_status, reply_counts, invented_links):
         notes.clear()
 
@@ -712,6 +831,7 @@ async def run_agent(user_query: str, max_iterations: int = 10):
             tool_args = parsed.get("tool_arguments", {})
             this_call = json.dumps([tool_name, tool_args], sort_keys=True)
 
+            # Asking for the same thing twice only wastes quota
             if this_call in earlier_calls:
                 problem = "You already have this result. Use it, or try something different."
             else:
@@ -721,6 +841,7 @@ async def run_agent(user_query: str, max_iterations: int = 10):
                 messages.append({"role": "tool", "content": result.content})
                 bad_replies = bad_replies + 1 if result.bad_call else 0
                 reply_counts["wrong tool call" if result.bad_call else "good"] += 1
+                # A failed call isn't remembered, so the LLM may try it again
                 if result.ok:
                     earlier_calls.add(this_call)
                     if tool_name == "save_to_daily_file":
@@ -741,26 +862,30 @@ async def run_agent(user_query: str, max_iterations: int = 10):
             elif known_items and not saved:
                 problem = "Save the items first with save_to_daily_file."
             elif unknown_links(answer) and not links_checked:
+                # First time: let the LLM fix it. Next time the links are removed below.
                 links_checked = True
                 problem = ("These links were not returned by any tool: " + ", ".join(unknown_links(answer))
                            + ". Answer again using only links from tool results.")
             else:
+                # All checks passed: the run is done
                 answer = remove_unknown_links(answer)
                 print(f"\n{'=' * 60}\n  Agent Answer: {answer}\n{'=' * 60}")
                 reply_counts["good"] += 1
                 print_report()
                 return answer
 
+        # Neither a tool call nor an answer, or both at once
         else:
             problem = ('Reply in one of these two formats: '
                        '{"reason": "...", "tool_name": "...", "tool_arguments": {...}} '
                        'or {"reason": "...", "answer": "..."}. Not both.')
 
+        # Only refused replies get here. Tell the LLM why and go round again.
         print(f"→ Bad reply: {problem}")
         bad_replies += 1
         reply_counts["refused"] += 1
         messages.append({"role": "user", "content": problem})
-    else:
+    else:  # the loop ran out without a break or an answer
         print("\nMax iterations reached. Agent could not complete the task.")
 
     print_history(messages)

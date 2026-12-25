@@ -14,6 +14,7 @@ from google.genai import errors
 
 import agent
 
+# Made-up website data
 STORY = "https://example.com/story"
 HN = {"hits": [{"title": "A story", "url": STORY, "points": 5, "num_comments": 2, "objectID": "1"}]}
 FEED = b"""<rss version="2.0"><channel><title>x</title>
@@ -21,6 +22,7 @@ FEED = b"""<rss version="2.0"><channel><title>x</title>
 <item><title>New</title><link>https://example.com/new</link><description>&lt;p&gt;Hi &amp;amp; bye&lt;/p&gt;</description>
 <pubDate>Tue, 02 Dec 2025 10:00:00 GMT</pubDate></item></channel></rss>"""
 
+# Made-up LLM replies
 SEARCH = '{"reason": "r", "tool_name": "search_hn_stories", "tool_arguments": {"keyword": "agent", "hours": 24}}'
 SAVE = json.dumps({"reason": "r", "tool_name": "save_to_daily_file",
                    "tool_arguments": {"items": [{"url": STORY, "top_pick": True}]}})
@@ -28,6 +30,8 @@ ANSWER = json.dumps({"reason": "r", "answer": f"1. [A story]({STORY})."})
 
 
 class Base(unittest.IsolatedAsyncioTestCase):
+    """Shared setup: fake websites, no real waiting, no printing, and a temporary digests folder."""
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -63,6 +67,8 @@ class Base(unittest.IsolatedAsyncioTestCase):
 
 
 class LoopTests(Base):
+    """The agent loop: history, checks on answers, and when it stops."""
+
     async def test_every_call_carries_the_full_history(self):
         self.assertIn(STORY, await self.run_replies(SEARCH, SAVE, ANSWER))
         for before, after in zip(self.prompts, self.prompts[1:]):
@@ -131,6 +137,8 @@ class LoopTests(Base):
 
 
 class ParserTests(unittest.TestCase):
+    """Messy LLM text, and finding links in an answer."""
+
     def test_messy_text(self):
         for text in ('{"answer": "a"}', '```json\n{"answer": "a"}\n```', 'Sure! {"answer": "a"} Bye {',
                      'Use {this}: {"answer": "a"}', '{"answer": "a"}\n{"answer": "b"}',
@@ -151,7 +159,10 @@ class ParserTests(unittest.TestCase):
 
 
 class ToolTests(Base):
+    """Bad tool calls, failing websites and strange data."""
+
     async def error(self, name, args):
+        """Run a tool that should fail, and return its error message."""
         result = await agent.run_tool(name, args)
         self.assertFalse(result.ok)
         return json.loads(result.content)["error"]
@@ -207,7 +218,10 @@ class ToolTests(Base):
 
 
 class DailyFileTests(Base):
+    """Saving, merging and removing duplicates."""
+
     async def save(self, *items):
+        """Save (url, top_pick) pairs and return the tool's result."""
         return json.loads((await agent.run_tool(
             "save_to_daily_file", {"items": [{"url": u, "top_pick": t} for u, t in items]})).content)
 
@@ -240,7 +254,10 @@ class DailyFileTests(Base):
 
 
 class LLMCallTests(Base):
+    """The wait between Gemini calls, retries, and giving up."""
+
     async def call(self, *results):
+        """Run call_llm while Gemini gives these replies or errors, and note the calls and waits."""
         generate = AsyncMock(side_effect=results)
         with patch.object(agent, "client") as client:
             client.aio.models.generate_content = generate
@@ -251,6 +268,7 @@ class LLMCallTests(Base):
                 self.waits = [call.args[0] for call in self.sleep.await_args_list]
 
     def reply(self, text):
+        """A made-up Gemini reply."""
         return type("Reply", (), {"text": text})()
 
     async def test_first_call_does_not_wait_and_second_does(self):
