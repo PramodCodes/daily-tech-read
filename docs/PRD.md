@@ -46,9 +46,9 @@ The agent follows the class pattern: **LLM decides → tool executes → result 
 
 | Part | Job |
 |---|---|
-| `system_prompt` | Lists the tools, the two JSON reply formats and the rules |
+| `SYSTEM_PROMPT` | The agent's role, steps, tools, two JSON reply formats and rules |
 | `tools` | Dictionary from tool name to Python function |
-| `call_llm(prompt)` | Async. One Gemini call, at least 10 seconds after the last one, with retries (section 7) |
+| `call_llm(system_prompt, prompt)` | Async. One Gemini call, at least 10 seconds after the last one, with retries (section 7) |
 | `parse_llm_response(text)` | Handles code fences and extra text around the JSON |
 | `run_tool(name, args)` | Async. Checks the call, runs the tool and never crashes (from Part 6) |
 | `run_agent(user_query, max_iterations=10)` | Async. The loop, with a `print` at each step |
@@ -58,8 +58,8 @@ messages = [system_prompt, user_query]
 
 for each iteration, up to max_iterations:
     print the iteration number and len(messages)
-    prompt = all messages joined together      # always the full history
-    response = await call_llm(prompt)
+    prompt = all messages after the first, joined together      # always the full history
+    response = await call_llm(system_prompt, prompt)
     print response
 
     parsed = parse_llm_response(response)
@@ -86,6 +86,11 @@ if the limit is reached: print "Max iterations reached" and the full history
 | 10 iterations instead of 5 | Fetching from 4 or 5 sources, saving, and correcting a bad reply or two needs more than 5 steps |
 | Async calls with timeouts and retries | A slow or failed request no longer stops the agent, and several feeds load at once, see section 7 |
 | Stricter parsing, plus checks on tool calls and links | Handles bad replies and hallucinations, see section 6 |
+| `@tool` decorator | Registers a function as a tool, and puts its name, arguments and docstring in the system prompt. Each tool is described in one place |
+| `@retry` decorator | One set of retry rules for Gemini and the websites |
+| `Item`, `ToolResult` and `RunState` dataclasses | Named fields instead of loose dictionaries and global variables |
+| The system prompt is sent through Gemini's own `system_instruction` setting | Keeps the instructions apart from the conversation. It still goes with every call |
+| A report at the end of each run | Shows which sources worked or failed, how many replies were good or bad, and which links were invented |
 | The reply has a short `reason` field | Shows the reasoning chain, not only the tool name |
 
 **Why an agent and not plain code (Part 7):** the next search depends on what the last one found, for example a broader keyword after an empty result. Fixed steps, such as merging the daily file, stay plain code.

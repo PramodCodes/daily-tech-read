@@ -54,7 +54,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        agent.known_items.clear()
+        agent.run = agent.RunState()
         agent.last_llm_start = None
 
     async def run_replies(self, *replies):
@@ -62,7 +62,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         self.llm = AsyncMock(side_effect=replies)
         with patch.object(agent, "call_llm", self.llm):
             answer = await agent.run_agent("news?")
-        self.prompts = [call.args[0] for call in self.llm.await_args_list]
+        self.prompts = [call.args[1] for call in self.llm.await_args_list]
         return answer
 
 
@@ -122,12 +122,12 @@ class LoopTests(Base):
         feeds = '{"tool_name": "get_feed_posts", "tool_arguments": {"sources": ["zvi", "openai"]}}'
         fake = '{"answer": "https://fake.com/x"}'
         await self.run_replies("hello", "```json\n" + SEARCH + "\n```", feeds, '{"tool_name": "nope"}', SAVE, fake, ANSWER)
-        self.assertEqual(agent.source_status["Hacker News"], "worked")
-        self.assertEqual(agent.source_status["Don't Worry About the Vase"], "worked")
-        self.assertIn("FAILED: refused the request (HTTP 404)", agent.source_status["OpenAI News"])
-        self.assertEqual(agent.reply_counts,
+        self.assertEqual(agent.run.source_status["Hacker News"], "worked")
+        self.assertEqual(agent.run.source_status["Don't Worry About the Vase"], "worked")
+        self.assertIn("FAILED: refused the request (HTTP 404)", agent.run.source_status["OpenAI News"])
+        self.assertEqual(agent.run.reply_counts,
                          {"good": 4, "bad JSON": 1, "wrong tool call": 1, "refused": 1, "repaired": 1})
-        self.assertEqual(agent.invented_links, {"https://fake.com/x"})
+        self.assertEqual(agent.run.invented_links, {"https://fake.com/x"})
 
     async def test_wrong_reply_shapes(self):
         both = '{"tool_name": "search_hn_stories", "answer": "x"}'
@@ -152,7 +152,7 @@ class ParserTests(unittest.TestCase):
                 agent.parse_llm_response(text)
 
     def test_links(self):
-        agent.known_items.clear()
+        agent.run = agent.RunState()
         agent.remember("t", "https://a.com/x_(y)", "s", "")
         self.assertEqual(agent.unknown_links("([t](http://www.a.com/x_(y)/?utm_source=z)), **https://b.com/**"),
                          ["https://b.com/"])
@@ -166,6 +166,15 @@ class ToolTests(Base):
         result = await agent.run_tool(name, args)
         self.assertFalse(result.ok)
         return json.loads(result.content)["error"]
+
+    async def test_system_prompt_describes_every_tool(self):
+        prompt = agent.build_system_prompt()
+        self.assertEqual(len(agent.tools), 5)
+        for name, func in agent.tools.items():
+            self.assertIn(f"{name}(", prompt)
+            self.assertIn("Example: " + name, func.__doc__)
+        self.assertIn("simon_willison, zvi", prompt)
+        self.assertNotRegex(prompt, "<(TODAY|TOOLS|SOURCE_IDS)>")
 
     async def test_bad_calls_explain_the_fix(self):
         for name, args, expected in (
@@ -194,7 +203,7 @@ class ToolTests(Base):
         result = json.loads((await agent.run_tool("get_feed_posts", {"sources": ["zvi", "openai"]})).content)
         self.assertEqual([post["title"] for post in result["posts"]], ["New", "Old"])
         self.assertEqual(result["posts"][0]["summary"], "Hi & bye")
-        self.assertIn("OpenAI News refused", result["errors"][0])
+        self.assertIn("OpenAI News: refused", result["errors"][0])
 
     async def test_episodes_that_link_to_the_homepage_use_their_audio_link(self):
         episode = '<item><title>{0}</title><link>{1}</link><enclosure url="https://audio.com/{0}.mp3"/></item>'
@@ -208,7 +217,7 @@ class ToolTests(Base):
         def fail(request):
             raise httpx.ConnectError("down")
         self.site = fail
-        self.assertIn("could not be reached", await self.error("get_hf_trending_papers", {}))
+        self.assertIn("ConnectError", await self.error("get_hf_trending_papers", {}))
         self.assertEqual(len(self.requests), 3)
         self.assertEqual([call.args[0] for call in self.sleep.await_args_list], [2, 4])
 
@@ -230,7 +239,7 @@ class DailyFileTests(Base):
         agent.remember("Other", "https://example.com/other", "GitHub", "")
         self.assertEqual((await self.save((STORY, False)))["added"], 1)
 
-        agent.known_items.clear()  # a new run on the same day
+        agent.run = agent.RunState()  # a new run on the same day
         agent.remember("Renamed", "http://www.example.com/story/?utm_source=x#top", "Techmeme", "s2")
         agent.remember("a  STORY", "https://mirror.com/a", "Zvi", "s3")
         agent.remember("Third", "https://example.com/third", "GitHub", "")
@@ -241,9 +250,9 @@ class DailyFileTests(Base):
         files = list((self.folder / "digests").iterdir())
         self.assertEqual(len(files), 1)
         first = agent.read_daily_file(files[0])[0]
-        self.assertEqual((first["title"], first["url"], first["summary"], first["top_pick"]),
+        self.assertEqual((first.title, first.url, first.summary, first.top_pick),
                          ("A story", STORY, "s", True))
-        self.assertEqual(first["sources"], ["Hacker News", "Techmeme", "Zvi"])
+        self.assertEqual(first.sources, ["Hacker News", "Techmeme", "Zvi"])
 
     async def test_notes_added_by_hand_are_kept(self):
         agent.remember("A story", STORY, "Hacker News", "s")
@@ -262,7 +271,7 @@ class LLMCallTests(Base):
         with patch.object(agent, "client") as client:
             client.aio.models.generate_content = generate
             try:
-                return await agent.call_llm("hi")
+                return await agent.call_llm("system", "hi")
             finally:
                 self.calls = generate.await_count
                 self.waits = [call.args[0] for call in self.sleep.await_args_list]
@@ -285,7 +294,7 @@ class LLMCallTests(Base):
             self.assertEqual(await self.call(problem, self.reply("ok")), "ok")
 
     async def test_gives_up(self):
-        with self.assertRaisesRegex(agent.LLMError, "could not be reached"):
+        with self.assertRaisesRegex(agent.LLMError, "network error"):
             await self.call(*[httpx2.ConnectError("down")] * 3)
         self.assertEqual(self.calls, 3)
         day = errors.ClientError(429, {"error": {"details": [{"quotaId": "RequestsPerDayPerProject-FreeTier"}]}})
