@@ -30,10 +30,11 @@ Confirmed by the owner on 2026-12-25: Python only first. The Chrome extension fr
 | R3 | At least 3 custom tools | The 5 tools in section 5 work |
 | R4 | Each tool has a clear name, a described schema and a helpful error message | Each error says what went wrong and what to try next |
 | R5 | Very simple | Plain Python, no agent framework, no database, no server |
-| R6 | Easy to trace | One `print` per step, in the format shown in section 7 |
+| R6 | Easy to trace | One `print` per step, in the format shown in section 8 |
 | R7 | Follows the class agent | Same functions and loop as `10_full_agent.py`, with only the changes listed in section 4 |
-| R8 | One Markdown results file per day | Running the agent twice on one day leaves one file, holding the unique items from both runs (section 8) |
+| R8 | One Markdown results file per day | Running the agent twice on one day leaves one file, holding the unique items from both runs (section 9) |
 | R9 | Bad replies and hallucinations are handled | Every case in section 6 is printed and handled without a crash, and no link that a tool did not return is ever saved |
+| R10 | Async, with network errors and free-tier waits handled | With the network off, the agent prints its retries and stops cleanly. LLM calls always start at least 10 seconds apart (section 7) |
 
 ### Not in this version
 
@@ -47,10 +48,10 @@ The agent follows the class pattern: **LLM decides → tool executes → result 
 |---|---|
 | `system_prompt` | Lists the tools, the two JSON reply formats and the rules |
 | `tools` | Dictionary from tool name to Python function |
-| `call_llm(prompt)` | One Gemini call, after a 10-second wait to stay under the free-tier limit |
+| `call_llm(prompt)` | Async. One Gemini call, at least 10 seconds after the last one, with retries (section 7) |
 | `parse_llm_response(text)` | Handles code fences and extra text around the JSON |
-| `run_tool(name, args)` | Checks the call, runs the tool and never crashes (from Part 6) |
-| `run_agent(user_query, max_iterations=10)` | The loop, with a `print` at each step |
+| `run_tool(name, args)` | Async. Checks the call, runs the tool and never crashes (from Part 6) |
+| `run_agent(user_query, max_iterations=10)` | Async. The loop, with a `print` at each step |
 
 ```
 messages = [system_prompt, user_query]
@@ -58,7 +59,7 @@ messages = [system_prompt, user_query]
 for each iteration, up to max_iterations:
     print the iteration number and len(messages)
     prompt = all messages joined together      # always the full history
-    response = call_llm(prompt)
+    response = await call_llm(prompt)
     print response
 
     parsed = parse_llm_response(response)
@@ -69,7 +70,7 @@ for each iteration, up to max_iterations:
         if the answer fails a check:  append a correction message, continue   # section 6
         print the answer, stop
 
-    result = run_tool(tool_name, tool_arguments)
+    result = await run_tool(tool_name, tool_arguments)
     remember every item the tool returned, by link
     print result, append it as "tool"
 
@@ -83,6 +84,7 @@ if the limit is reached: print "Max iterations reached" and the full history
 | `run_tool` returns `ToolResult(ok, content)`, as in Part 6 | In `10_full_agent.py` a wrong or missing argument raises `TypeError` and stops the agent. Here it becomes an error message the LLM can fix |
 | Default model is `gemini-3.5-flash-lite` | The class file's default, `gemini-3.1-flash-lite-preview`, was shut down on 2026-05-25 according to [Google's deprecations page](https://ai.google.dev/gemini-api/docs/deprecations) |
 | 10 iterations instead of 5 | Fetching from 4 or 5 sources, saving, and correcting a bad reply or two needs more than 5 steps |
+| Async calls with timeouts and retries | A slow or failed request no longer stops the agent, and several feeds load at once, see section 7 |
 | Stricter parsing, plus checks on tool calls and links | Handles bad replies and hallucinations, see section 6 |
 | The reply has a short `reason` field | Shows the reasoning chain, not only the tool name |
 
@@ -119,25 +121,25 @@ The LLM must reply with one JSON object, in one of two forms:
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `get_feed_posts` | `source: str` (an `id` from `sources.json`), `limit: int` 1–10, default 5 | `[{title, date, summary, url}]` |
+| `get_feed_posts` | `sources: list` of 1 to 5 `id`s from `sources.json`, `limit: int` 1–5 per source, default 3 | `{posts: [{title, date, summary, url, source}], errors: [...]}` |
 | `search_hn_stories` | `keyword: str`, `hours: int` 1–168 | `[{title, points, comments, url}]` |
 | `get_hf_trending_papers` | `limit: int` 1–20, default 5 | `[{title, upvotes, summary, url}]` |
 | `get_new_github_repos` | `topic: str`, `days: int` 1–30 | `[{name, stars, description, url}]` |
 | `save_to_daily_file` | `items: list` of `{url, top_pick: bool}`, at least 1 | `{file, added, duplicates, total}` |
 
-`get_feed_posts` is one tool for every blog, newsletter and podcast feed. Adding a source means adding a line to `sources.json`, not writing a new function.
+`get_feed_posts` is one tool for every blog, newsletter and podcast feed. Adding a source means adding a line to `sources.json`, not writing a new function. It fetches the listed feeds at the same time, so one LLM call can cover five sources. That is faster and uses less of the free quota.
 
 ### Descriptions the LLM sees
 
 The LLM picks a tool by its name and description, so each one says what it returns, when to use it, and gives an example call.
 
 ```
-1. get_feed_posts(source: str, limit: int = 5) -> str
-   Get the newest posts from one blog, newsletter, lab blog or podcast. Read-only.
+1. get_feed_posts(sources: list, limit: int = 3) -> str
+   Get the newest posts from up to 5 blogs, newsletters, lab blogs or podcasts. Read-only.
    Use it for expert analysis and official announcements.
-   source: one id from this list: simon_willison, zvi, ... (filled in from sources.json)
-   limit: whole number from 1 to 10
-   Example: get_feed_posts("simon_willison", 5)
+   sources: 1 to 5 ids from this list: simon_willison, zvi, ... (filled in from sources.json)
+   limit: posts per source, whole number from 1 to 5
+   Example: get_feed_posts(["simon_willison", "zvi", "openai"], 3)
 
 2. search_hn_stories(keyword: str, hours: int) -> str
    Search recent Hacker News stories. Read-only.
@@ -186,7 +188,7 @@ The LLM picks a tool by its name and description, so each one says what it retur
 {"error": "Unknown source 'anthropic'. Use one of: simon_willison, zvi, bens_bites, ..."}
 {"error": "No HN stories for 'agentic RAG' in the last 24h. Try hours=168 or a broader keyword like 'RAG'."}
 {"error": "GitHub rate limit hit. Wait 60s or use fewer repo searches."}
-{"error": "limit must be an integer from 1 to 10. Got 'five'."}
+{"error": "limit must be an integer from 1 to 5. Got 'five'."}
 {"error": "Unknown tool 'search_news'. Available: get_feed_posts, search_hn_stories, ..."}
 {"error": "Item 2 has no url. Every item needs a url and top_pick."}
 {"error": "Item 3 url was not returned by any tool: https://... Use only links from tool results."}
@@ -198,9 +200,10 @@ LLM replies can't be trusted as they are, so plain Python code checks each one. 
 
 ### Bad responses
 
+Network errors and rate limits are covered in section 7.
+
 | Case | What the agent does |
 |---|---|
-| Gemini returns an error (rate limit or server error) or the network fails | Wait 30 seconds and try once more. If it fails again, stop with a clear message |
 | Empty reply | "Your reply was empty. Reply with one JSON object." |
 | Valid JSON with neither `tool_name` nor `answer` | Repeat the two allowed formats |
 | Unknown tool name | List the available tools |
@@ -234,11 +237,41 @@ Step 3 differs from the class file, which takes everything from the first `{` to
 | The final answer contains an unknown link | Sent back once with the unknown links listed. If they are still there, they are replaced with `[link removed: not from a tool]` |
 | Nothing was found | The LLM must say so instead of filling the gap |
 
-Links are compared with the same rules as duplicates in section 8.
+Links are compared with the same rules as duplicates in section 9.
 
 **What this can't catch:** the wording of the final answer is still written by the LLM, so it could describe a real story wrongly. The daily file is safer to rely on, because its text comes from the sources.
 
-## 7. Console output
+## 7. Async, network errors and free-tier waits
+
+The agent uses Python's `asyncio`. `main()` is started with `asyncio.run()`, Gemini is called through `client.aio.models.generate_content`, and the tools fetch with `httpx.AsyncClient`.
+
+**What runs together and what doesn't:** LLM calls always run one after another, because each needs the result of the last one. Feeds inside one `get_feed_posts` call are fetched together with `asyncio.gather`.
+
+### Staying in the free tier
+
+- **At least 10 seconds between the start of two LLM calls**, using `await asyncio.sleep`. Time already spent on tools counts, so the agent only waits for what is left. The first call doesn't wait.
+- That is at most 6 calls a minute. The lesson gives the free limit as about 15 a minute.
+- Retries go through the same wait, because they count towards the limit too.
+- A run makes at most 10 LLM calls, plus retries. The number used is printed at the end.
+
+Google doesn't publish fixed free-tier numbers for this model. Check yours in [AI Studio](https://aistudio.google.com/rate-limit). The wait is one setting at the top of `agent.py`, `LLM_GAP_SECONDS = 10`.
+
+### Network errors
+
+| Problem | LLM call | Tool request |
+|---|---|---|
+| Timeout | After 60 seconds, then retry | After 15 seconds, then retry |
+| Connection lost, or server error (5xx) | Retry | Retry |
+| Too many requests (429) | Wait as long as the error says, or 30 seconds, then retry | Don't retry. Return an error telling the LLM to use another source |
+| Daily quota used up | Don't retry. Stop and say that it resets at midnight Pacific time | Not applicable |
+| Other request errors (4xx), such as a wrong key or a missing page | Don't retry. Stop with a clear message | Don't retry. Return a helpful error |
+
+- **At most 2 retries**, waiting 2 seconds and then 4 seconds unless the table says otherwise.
+- **Every wait and retry is printed**, so the console never looks frozen.
+- **One failed feed doesn't fail the others.** `get_feed_posts` returns the posts it got, plus an error for each feed that failed.
+- **If the LLM still can't be reached,** the agent stops cleanly. Anything already saved in the daily file stays there.
+
+## 8. Console output
 
 Illustrative format, not a real run:
 
@@ -248,25 +281,25 @@ Illustrative format, not a real run:
 ============================================================
 
 --- Iteration 1 (sending 2 messages) ---
-  [waiting 10s to respect rate limits...]
 LLM: {"reason": "Start with what developers are discussing", "tool_name": "search_hn_stories", ...}
 → Calling tool: search_hn_stories({'keyword': 'agent', 'hours': 168})
 → Result: [{"title": "...", "points": 120, "comments": 45, "url": "..."}, ...]
 
 --- Iteration 2 (sending 4 messages) ---
-  [waiting 10s to respect rate limits...]
+  [waiting 8s to respect rate limits...]
 LLM: {"reason": "Add expert analysis", "tool_name": "get_feed_posts", ...}
-→ Calling tool: get_feed_posts({'source': 'simon_willison', 'limit': 5})
-→ Result: [{"title": "...", "date": "...", "summary": "...", "url": "..."}, ...]
+→ Calling tool: get_feed_posts({'sources': ['simon_willison', 'zvi', 'openai'], 'limit': 3})
+  [zvi: timed out, retry 1 of 2 in 2s]
+→ Result: {"posts": [{"title": "...", "date": "...", "summary": "...", "url": "...", "source": "..."}, ...], "errors": []}
 
 --- Iteration 3 (sending 6 messages) ---
-  [waiting 10s to respect rate limits...]
+  [waiting 8s to respect rate limits...]
 LLM: {"reason": "I have enough items, saving the best ones", "tool_name": "save_to_daily_file", ...}
 → Calling tool: save_to_daily_file({'items': [...]})
 → Result: {"file": "digests/2026-12-25.md", "added": 3, "duplicates": 2, "total": 11}
 
 --- Iteration 4 (sending 8 messages) ---
-  [waiting 10s to respect rate limits...]
+  [waiting 8s to respect rate limits...]
 LLM: {"reason": "The items are saved", "answer": "..."}
 
 ============================================================
@@ -274,7 +307,7 @@ LLM: {"reason": "The items are saved", "answer": "..."}
 ============================================================
 ```
 
-## 8. Daily results file
+## 9. Daily results file
 
 Each run saves its results to `digests/YYYY-MM-DD.md`, using the computer's local date. There is only ever one file per day.
 
@@ -312,7 +345,7 @@ Duplicates are only checked within the same day. The merge is plain Python code,
 
 ⭐ marks a top pick. This file replaces the separate reading list in the original draft.
 
-## 9. Sources
+## 10. Sources
 
 - **Agent reads these:** [`sources.json`](../sources.json) for feeds, plus the Hacker News, Hugging Face and GitHub APIs through their own tools.
 - **I read these by hand:** [`READ_MANUALLY.md`](../READ_MANUALLY.md), for sources that could not be fetched.
@@ -335,7 +368,7 @@ Each feed in `sources.json` was fetched and returned entries. Some responses wer
 | X accounts | Not attempted. X has no open feed. On the manual list |
 | Papers with Code | Per the draft, shut down and now redirects to Hugging Face Papers, which is covered |
 
-## 10. Files
+## 11. Files
 
 ```
 daily-tech-read/
@@ -344,23 +377,23 @@ daily-tech-read/
   READ_MANUALLY.md    # sources to read by hand
   digests/            # one results file per day, e.g. 2026-12-25.md
   logs/               # saved console logs for the submission
-  requirements.txt    # google-genai, python-dotenv, and the HTTP and feed libraries
+  requirements.txt    # google-genai, python-dotenv, httpx, feedparser
   .env                # GEMINI_API_KEY and GEMINI_MODEL, never committed
   .gitignore          # includes .env
   README.md           # setup, and which tools each example used
   docs/PRD.md
 ```
 
-## 11. Build order
+## 12. Build order
 
 1. Write the tools and run each one alone, once with good input and once with bad input.
 2. Write the loop with `search_hn_stories` only, and check the printed trace.
 3. Add the other tools and run the example query.
-4. Test each case in section 6 with made-up replies, without calling the LLM.
+4. Test each case in sections 6 and 7 with made-up replies and errors, without calling the LLM.
 5. Run it twice on one day and check there is one file with no duplicates.
-6. Run the examples in section 12 and save their console logs.
+6. Run the examples in section 13 and save their console logs.
 
-## 12. Assignment submission
+## 13. Assignment submission
 
 - [ ] GitHub repository with the code
 - [ ] LLM logs in `logs/`: the queries, LLM replies, tool calls and results
@@ -375,11 +408,12 @@ Example queries to log:
 | The same query again on the same day | Merging and duplicate removal |
 | "Any Hacker News stories about agentic RAG in the last hour?" | Likely an error message, then the LLM correcting itself |
 
-## 13. Risks
+## 14. Risks
 
 | Risk | Handling |
 |---|---|
 | A feed moves or goes down | The tool returns an error naming the source, and the agent tries another |
 | The LLM invents links | Links are checked in code against the tool results, see section 6 |
 | Invalid JSON from the LLM | Handled in section 6, within the 10-iteration limit |
+| Gemini free quota runs out | 10-second gap, fewer calls per run, and a clear stop message, see section 7 |
 | GitHub rate limit without a key | Error message says to wait; one repo search per run is normally enough |
