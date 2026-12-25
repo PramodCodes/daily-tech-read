@@ -237,7 +237,7 @@ Step 3 differs from the class file, which takes everything from the first `{` to
 |---|---|
 | The LLM writes a tool call and then makes up its result in the same reply | Only the first JSON object is used and kept in the history. The made-up part is printed but never sent back |
 | It answers from memory without fetching anything | An answer is refused until at least one read tool has returned items, or has run and found nothing |
-| It skips a kind of source I named, such as blogs | Before saving or answering, the code looks for words like "blogs" or "papers" in the question. If the matching tool was not tried, the LLM is told once to use it |
+| It skips a source I named, such as blogs or OpenAI | Before saving or answering, the code looks for words like "blogs" or "papers", and for feed names, in the question. If the matching tool or feed was not tried, the LLM is told once to use it |
 | It invents a link | The agent remembers every link the tools returned. `save_to_daily_file` rejects any other link |
 | It changes a title, source or summary | The LLM sends only the link and `top_pick` when saving. The code fills in the rest from the tool result |
 | The final answer contains an unknown link | Sent back once with the unknown links listed. If they are still there, they are replaced with `[link removed: not from a tool]` |

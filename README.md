@@ -59,10 +59,15 @@ Each log shows the question, every LLM reply, tool call and result, and the fina
 | Any hacker news stories about AGI in past hour which are worth reading? if no say so | `search_hn_stories`, `save_to_daily_file` | [example-3](logs/example-3.txt) |
 | what is hot in ai right now in past 1 hour? | `search_hn_stories`, `save_to_daily_file` | [run-1](logs/run-1.txt) |
 | What is hot in AI today on HN, blogs and GitHub? | `search_hn_stories`, `get_feed_posts`, `get_new_github_repos`, `save_to_daily_file` | [run-2](logs/run-2.txt) |
+| Search HN, papers and GitHub, then read all 14 feeds, 5 at a time (full question in the log) | `search_hn_stories`, `get_hf_trending_papers`, `get_new_github_repos`, `get_feed_posts` three times, `save_to_daily_file` | [run-3](logs/run-3.txt) |
+| What are the biggest LLM stories this week? With 10 feeds named (full question in the log) | `search_hn_stories`, `get_hf_trending_papers`, `get_new_github_repos`, `save_to_daily_file` | [run-4](logs/run-4.txt) |
+| Find most talked topic today about AI | `search_hn_stories`, `save_to_daily_file` | [run-5](logs/run-5.txt) |
 
 - In example 1, the LLM made up a tool result. The code ignored it and ran the real tool.
 - In example 2, the second run of the day, 3 of the 5 items were duplicates and were not saved twice.
 - Examples 1 and 2 skipped the blogs, so the code now tells the LLM once if it skips a source the question names. In run 2 the LLM read the blogs without being told.
+- Run 3 read all 17 sources. The LLM made up a tool result once and sent bad JSON once, and the code handled both.
+- Run 4 skipped the 10 feeds the question named. The code now checks for feed names too. That fix is newer than these logs.
 
 ## Tests
 

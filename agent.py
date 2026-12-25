@@ -696,19 +696,36 @@ TOOL_WORDS = {
 }
 
 
+# "AI news" and "training data" are also everyday words, so they don't count as naming a feed
+UNCLEAR_FEEDS = ("ai_news", "training_data")
+
+
+def named_feeds(user_query: str) -> list:
+    """Return the ids of the feeds the question names. "Ben's Bites" matches the id bens_bites."""
+    words = re.sub(r"['’]", "", user_query).lower()
+    return [feed_id for feed_id in SOURCES if feed_id not in UNCLEAR_FEEDS
+            and re.search(rf"\b{feed_id.replace('_', ' ')}\b", words)]
+
+
 def check_skipped_sources(user_query: str) -> str | None:
-    """Before saving or answering: did the LLM skip a kind of source the user named?
+    """Before saving or answering: did the LLM skip a source the user named?
 
     Returns what to do about it, or None. It only speaks up once per run, so a
     question like "anything except podcasts" can't block the agent.
     """
     skipped = [name for name, words in TOOL_WORDS.items()
                if re.search(words, user_query, re.IGNORECASE) and name not in run.tools_tried]
+    # source_status holds every feed that was tried, even if it failed
+    feeds = [feed_id for feed_id in named_feeds(user_query)
+             if SOURCES[feed_id]["name"] not in run.source_status]
+    if feeds:
+        skipped = [name for name in skipped if name != "get_feed_posts"]
+        skipped.append(f"get_feed_posts for {', '.join(feeds)} (at most 5 per call)")
     if not skipped or run.sources_checked:
         return None
     run.sources_checked = True
-    return (f"The user named a kind of source you have not searched yet. Call {' and '.join(skipped)} "
-            "first, one at a time. Then save and answer.")
+    return (f"The user named sources you have not searched yet. Call {' and '.join(skipped)} "
+            "first, one call at a time. Then save and answer.")
 
 
 async def run_tool(name: str, args: dict) -> ToolResult:
