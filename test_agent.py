@@ -107,6 +107,22 @@ class LoopTests(Base):
         await self.run_replies(*[SEARCH] * 10)
         self.assertEqual(self.llm.await_count, 10)
 
+    async def test_report(self):
+        def site(request):
+            if "algolia" in request.url.host:
+                return httpx.Response(200, json=HN)
+            return httpx.Response(200, content=FEED) if "substack" in request.url.host else httpx.Response(404)
+        self.site = site
+        feeds = '{"tool_name": "get_feed_posts", "tool_arguments": {"sources": ["zvi", "openai"]}}'
+        fake = '{"answer": "https://fake.com/x"}'
+        await self.run_replies("hello", "```json\n" + SEARCH + "\n```", feeds, '{"tool_name": "nope"}', SAVE, fake, ANSWER)
+        self.assertEqual(agent.source_status["Hacker News"], "worked")
+        self.assertEqual(agent.source_status["Don't Worry About the Vase"], "worked")
+        self.assertIn("FAILED: refused the request (HTTP 404)", agent.source_status["OpenAI News"])
+        self.assertEqual(agent.reply_counts,
+                         {"good": 4, "bad JSON": 1, "wrong tool call": 1, "refused": 1, "repaired": 1})
+        self.assertEqual(agent.invented_links, {"https://fake.com/x"})
+
     async def test_wrong_reply_shapes(self):
         both = '{"tool_name": "search_hn_stories", "answer": "x"}'
         await self.run_replies('{"foo": 1}', both, '{"answer": ["x"]}')

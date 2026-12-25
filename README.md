@@ -29,6 +29,8 @@ python agent.py "Any new open-source LLM repos this week?"
 
 Results go to `digests/YYYY-MM-DD.md`. A second run on the same day merges into that file and skips duplicates.
 
+Each run ends with a report: which sources worked or failed, how many LLM replies were good or bad, and which invented links were blocked. It can't tell whether the wording of the answer is accurate, so check important items at their link.
+
 To save a console log as well:
 
 ```
