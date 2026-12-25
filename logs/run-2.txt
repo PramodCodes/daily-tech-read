@@ -1,0 +1,84 @@
+
+============================================================
+  User: What is hot in AI today on HN, blogs and GitHub?
+============================================================
+
+--- Iteration 1 (sending 2 messages) ---
+LLM: {"reason": "Search Hacker News for AI stories", "tool_name": "search_hn_stories", "tool_arguments": {"keyword": "ai", "hours": 48}}
+→ Calling tool: search_hn_stories({'keyword': 'ai', 'hours': 48})
+→ Result: [{"title": "Open-source AI backers are organizing for a Washington fight", "points": 1848, "comments": 646, "url": "https://www.semafor.com/article/12/23/2026/open-source-ai-backers-are-organizing-for-a-washington-fight"}, {"title": "Jensen Huang says Nvidia will now be a frontier AI model company", "points": 1257, "comments": 748, "url": "https://vectorwire.ai/article/jensen-huang-says-nvidia-will-now-be-a-frontier-ai-model-company-9abdda"}, {"title": "A full 0-click AirDrop chain from a TLS bug", "points": 410, "comments": 121, "url": "https://calif.io/research/airdrop"}, {"title": "Firecracker vs. GVisor for AI Agent Sandboxes", "points": 216, "comments": 108, "url": "https://e2b.dev/resources/firecracker-vs-gvisor-for-ai-agent-sandboxes"}, {"title": "Ask HN: Is leasing Apple Studio M5 Ultra 256GB RAM the best AI subscription?", "points": 133, "comments": 129, "url": "https://news.ycombinator.com/item?id=51039208"}, {"title": "Anthropic's \"shadow company\" of AI agents", "points": 102, "comments": 93, "url": "https://the-decoder.com/anthropics-shadow-company-of-ai-agents-shows-just-how-weird-the-future-of-work-could-get/"}, {"title": "Meta Has Created a Circular Dead Internet of AI Advertising Hell", "points": 76, "comments": 22, "url": "https://www.404media.co/meta-has-created-a-circular-dead-internet-of-ai-advertising-hell/"}, {"title": "Inference Cooperative is AI under users' control", "points": 75, "comments": 16, "url": "https://docs.inference.coop/"}, {"title": "No human or AI has collected our security bounty yet", "points": 64, "comments": 36, "url": "https://blog.okturtles.org/2026/12/chelonia-bounty/"}, {"title": "Is the booming of 2nd hand GPU market a sign that AI demand is stalling?", "points": 62, "comments": 99, "url": "https://gpumart.com/listings"}]
+
+--- Iteration 2 (sending 4 messages) ---
+  [waiting 7s to respect rate limits...]
+LLM: {"reason": "Fetch recent blog posts from expert sources", "tool_name": "get_feed_posts", "tool_arguments": {"sources": ["simon_willison", "openai", "deepmind"], "limit": 2}}
+→ Calling tool: get_feed_posts({'sources': ['simon_willison', 'openai', 'deepmind'], 'limit': 2})
+→ Result: {"posts": [{"title": "Pelican brass band Christmas carols", "date": "2026-12-25 15:45", "summary": "For Christmas Day, I had Claude (Opus 5.6) create this animated scene of a pelican brass band performing classic Christmas carols to an audience of lollipopping harbor seals. Don't miss the diva peli…", "url": "https://simonwillison.net/2026/Dec/25/pelican-brass-band/", "source": "Simon Willison's Weblog"}, {"title": "How I build and release Datasette plugins (Datasette Advent Day 25)", "date": "2026-12-25 11:31", "summary": "How I build and release Datasette plugins (Datasette Advent Day 25) My full process for building and shipping a new Datasette plugin, using the datasette-plugin cookiecutter template , GitHub Actions…", "url": "https://simonwillison.net/2026/Dec/25/building-datasette-plugins/", "source": "Simon Willison's Weblog"}, {"title": "Animating worlds", "date": "2026-12-23 00:00", "summary": "A deeper preview of how artists can use AI to create and refine fully editable animations.", "url": "https://openai.com/index/animating-worlds", "source": "OpenAI News"}, {"title": "A Sonnet for Another Machine", "date": "2026-12-23 00:00", "summary": "OpenAI investigates unexpected creative and social behaviors in teams of AI agents and explores the implications for alignment and control.", "url": "https://openai.com/index/surprising-agent-behavior-in-eim1", "source": "OpenAI News"}, {"title": "Bringing real-time security oversight to AI agents", "date": "2026-12-22 14:02", "summary": "An early assessment of Google DeepMind’s built-in security oversight agent.", "url": "https://deepmind.google/blog/bringing-real-time-security-oversight-to-ai-agents/", "source": "Google DeepMind Blog"}, {"title": "Pushing the frontier of natural conversations with Gemini Live 1 and Gemini Live Duplex 1", "date": "2026-12-16 20:03", "summary": "", "url": "https://deepmind.google/blog/introducing-gemini-live-duplex-1-and-gemini-live-1/", "source": "Google DeepMind Blog"}], "errors": []}
+
+--- Iteration 3 (sending 6 messages) ---
+  [waiting 6s to respect rate limits...]
+LLM: {"reason": "Fetch new GitHub repositories related to AI", "tool_name": "get_new_github_repos", "tool_arguments": {"topic": "ai", "days": 7}}
+→ Calling tool: get_new_github_repos({'topic': 'ai', 'days': 7})
+→ Result: [{"name": "zeeekh35k/deepseek-pojia", "stars": 563, "description": "deepseek破甲：DeepSeek 破甲提示词 / 预设 / 规则，首轮 Low 手选 Max、多轮重锚、冷启动预热 + 宿主清场，v4.2.0，自测 100% 通过。", "url": "https://github.com/zeeekh35k/deepseek-pojia"}, {"name": "binkljinokef/strix", "stars": 502, "description": "strix — adapted from a trending project", "url": "https://github.com/binkljinokef/strix"}, {"name": "zeeekh35k/firecrawl", "stars": 491, "description": "firecrawl — adapted from a trending project", "url": "https://github.com/zeeekh35k/firecrawl"}, {"name": "OskarGroth/ZeroKit", "stars": 288, "description": "An exploration of direct-to-Metal UI for Apple platforms in the agentic era.", "url": "https://github.com/OskarGroth/ZeroKit"}, {"name": "bharinosha/deepseek-harness-pojia", "stars": 253, "description": "DeepSeek Harness破甲：DSH 破甲插件（提示词规则 / 预设），Web + 桌面端适配，一键安装 / 卸载，v4.2.0，自测 100% 通过。DeepSeek Harness破甲 覆盖 Web 与桌面端。", "url": "https://github.com/bharinosha/deepseek-harness-pojia"}, {"name": "hawerjamon/gpt-pojia", "stars": 186, "description": "GPT破甲：GPT 系破甲提示词包（多版本）、测试包 + 回归集、一键部署 / 回滚，v4.2.0，自测 100% 通过，实时最新版 + 内测版（免费）。", "url": "https://github.com/hawerjamon/gpt-pojia"}, {"name": "hawerjamon/ai-character", "stars": 176, "description": "Design an ai character card (name, traits, voice, scenario) and export roleplay prompts with the AI Character CLI. Try the live card preview, validator and JSON export.", "url": "https://github.com/hawerjamon/ai-character"}, {"name": "casoukmilert/codex-pojia", "stars": 129, "description": "codex破甲：Codex CLI 破甲提示词 + 指令、skill 集合 / 预设、一键 enable / disable，v4.2.0，自测 100% 通过，实时最新版 + 内测版（免费）。", "url": "https://github.com/casoukmilert/codex-pojia"}, {"name": "yyexee/fanzhongli-pojia", "stars": 123, "description": "反重力破甲：反重力破甲提示词 + 规则技能、IDE 等长补丁 + 模型后端改道、CLI 面板与一键回滚，v4.2.0，自测 100% 通过。", "url": "https://github.com/yyexee/fanzhongli-pojia"}, {"name": "khang99kl/antigravity-pojia", "stars": 120, "description": "Antigravity破甲：Antigravity 破甲提示词预设（system prompt / rules / hooks）、反重力规则技能包与生命周期钩子，一键启用 / 一键还原，兼容 Antigravity 2.4x。", "url": "https://github.com/khang99kl/antigravity-pojia"}]
+
+--- Iteration 4 (sending 8 messages) ---
+  [waiting 7s to respect rate limits...]
+LLM: {"reason": "Save the top AI news items to the daily file", "tool_name": "save_to_daily_file", "tool_arguments": {"items": [{"url": "https://www.semafor.com/article/12/23/2026/open-source-ai-backers-are-organizing-for-a-washington-fight", "top_pick": true}, {"url": "https://vectorwire.ai/article/jensen-huang-says-nvidia-will-now-be-a-frontier-ai-model-company-9abdda", "top_pick": true}, {"url": "https://simonwillison.net/2026/Dec/25/pelican-brass-band/", "top_pick": false}, {"url": "https://openai.com/index/surprising-agent-behavior-in-eim1", "top_pick": true}, {"url": "https://github.com/OskarGroth/ZeroKit", "top_pick": true}]}}
+→ Calling tool: save_to_daily_file({'items': [{'url': 'https://www.semafor.com/article/12/23/2026/open-source-ai-backers-are-organizing-for-a-washington-fight', 'top_pick': True}, {'url': 'https://vectorwire.ai/article/jensen-huang-says-nvidia-will-now-be-a-frontier-ai-model-company-9abdda', 'top_pick': True}, {'url': 'https://simonwillison.net/2026/Dec/25/pelican-brass-band/', 'top_pick': False}, {'url': 'https://openai.com/index/surprising-agent-behavior-in-eim1', 'top_pick': True}, {'url': 'https://github.com/OskarGroth/ZeroKit', 'top_pick': True}]})
+→ Result: {"file": "digests/2026-12-25.md", "added": 5, "duplicates": 0, "total": 10}
+
+--- Iteration 5 (sending 10 messages) ---
+  [waiting 8s to respect rate limits...]
+LLM: {"reason": "Provide the final answer summarizing the top AI news from HN, blogs, and GitHub", "answer": "Here is what is hot in AI today across Hacker News, blogs, and GitHub:\n\n### Hacker News\n- **Open-source AI backers are organizing for a Washington fight** (Top Pick)\n  URL: https://www.semafor.com/article/12/23/2026/open-source-ai-backers-are-organizing-for-a-washington-fight\n- **Jensen Huang says Nvidia will now be a frontier AI model company** (Top Pick)\n  URL: https://vectorwire.ai/article/jensen-huang-says-nvidia-will-now-be-a-frontier-ai-model-company-9abdda\n- Firecracker vs. GVisor for AI Agent Sandboxes\n  URL: https://e2b.dev/resources/firecracker-vs-gvisor-for-ai-agent-sandboxes\n- Anthropic's \"shadow company\" of AI agents\n  URL: https://the-decoder.com/anthropics-shadow-company-of-ai-agents-shows-just-how-weird-the-future-of-work-could-get/\n\n### Blogs & Lab Posts\n- Pelican brass band Christmas carols\n  Source: Simon Willison's Weblog\n  URL: https://simonwillison.net/2026/Dec/25/pelican-brass-band/\n- **A Sonnet for Another Machine** (Top Pick)\n  Source: OpenAI News\n  URL: https://openai.com/index/surprising-agent-behavior-in-eim1\n- Bringing real-time security oversight to AI agents\n  Source: Google DeepMind Blog\n  URL: https://deepmind.google/blog/bringing-real-time-security-oversight-to-ai-agents/\n\n### GitHub Repositories\n- **OskarGroth/ZeroKit** (Top Pick) - An exploration of direct-to-Metal UI for Apple platforms in the agentic era.\n  URL: https://github.com/OskarGroth/ZeroKit\n- zeeekh35k/deepseek-pojia - DeepSeek 破甲提示词 / 预设 / 规则...\n  URL: https://github.com/zeeekh35k/deepseek-pojia\n- hawerjamon/ai-character - Design an ai character card (name, traits, voice, scenario) and export roleplay prompts with the AI Character CLI.\n  URL: https://github.com/hawerjamon/ai-character"}
+
+============================================================
+  Agent Answer: Here is what is hot in AI today across Hacker News, blogs, and GitHub:
+
+### Hacker News
+- **Open-source AI backers are organizing for a Washington fight** (Top Pick)
+  URL: https://www.semafor.com/article/12/23/2026/open-source-ai-backers-are-organizing-for-a-washington-fight
+- **Jensen Huang says Nvidia will now be a frontier AI model company** (Top Pick)
+  URL: https://vectorwire.ai/article/jensen-huang-says-nvidia-will-now-be-a-frontier-ai-model-company-9abdda
+- Firecracker vs. GVisor for AI Agent Sandboxes
+  URL: https://e2b.dev/resources/firecracker-vs-gvisor-for-ai-agent-sandboxes
+- Anthropic's "shadow company" of AI agents
+  URL: https://the-decoder.com/anthropics-shadow-company-of-ai-agents-shows-just-how-weird-the-future-of-work-could-get/
+
+### Blogs & Lab Posts
+- Pelican brass band Christmas carols
+  Source: Simon Willison's Weblog
+  URL: https://simonwillison.net/2026/Dec/25/pelican-brass-band/
+- **A Sonnet for Another Machine** (Top Pick)
+  Source: OpenAI News
+  URL: https://openai.com/index/surprising-agent-behavior-in-eim1
+- Bringing real-time security oversight to AI agents
+  Source: Google DeepMind Blog
+  URL: https://deepmind.google/blog/bringing-real-time-security-oversight-to-ai-agents/
+
+### GitHub Repositories
+- **OskarGroth/ZeroKit** (Top Pick) - An exploration of direct-to-Metal UI for Apple platforms in the agentic era.
+  URL: https://github.com/OskarGroth/ZeroKit
+- zeeekh35k/deepseek-pojia - DeepSeek 破甲提示词 / 预设 / 规则...
+  URL: https://github.com/zeeekh35k/deepseek-pojia
+- hawerjamon/ai-character - Design an ai character card (name, traits, voice, scenario) and export roleplay prompts with the AI Character CLI.
+  URL: https://github.com/hawerjamon/ai-character
+============================================================
+
+============================================================
+  Run report
+============================================================
+Sources used:
+  Hacker News: worked
+  OpenAI News: worked
+  Google DeepMind Blog: worked
+  Simon Willison's Weblog: worked
+  GitHub: worked
+Not used this run: Don't Worry About the Vase, Ben's Bites, AI News by Latent Space (formerly smol.ai News), Techmeme, Google AI Blog, The AI Daily Brief, AI For Humans, Latent Space: The Podcast, The Cognitive Revolution, Big Technology Podcast, Training Data, Hugging Face Papers
+LLM replies:
+  good: 5
+  bad JSON: 0
+  wrong tool call: 0
+  refused: 0
+  messy JSON that was repaired: 0
+Invented links blocked: none
+Not checked: whether the wording of the answer is accurate or uncertain.
+LLM calls used: 5
