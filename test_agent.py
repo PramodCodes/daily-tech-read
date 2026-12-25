@@ -57,11 +57,11 @@ class Base(unittest.IsolatedAsyncioTestCase):
         agent.run = agent.RunState()
         agent.last_llm_start = None
 
-    async def run_replies(self, *replies):
+    async def run_replies(self, *replies, query="news?"):
         """Run the agent with these LLM replies. Keeps every prompt that was sent."""
         self.llm = AsyncMock(side_effect=replies)
         with patch.object(agent, "call_llm", self.llm):
-            answer = await agent.run_agent("news?")
+            answer = await agent.run_agent(query)
         self.prompts = [call.args[1] for call in self.llm.await_args_list]
         return answer
 
@@ -112,6 +112,17 @@ class LoopTests(Base):
         self.site = lambda request: httpx.Response(404)
         await self.run_replies(*[SEARCH] * 10)
         self.assertEqual(self.llm.await_count, 10)
+
+    async def test_skipped_source_is_sent_back_once(self):
+        self.site = lambda request: (httpx.Response(200, json=HN) if "algolia" in request.url.host
+                                     else httpx.Response(404))
+        feeds = '{"tool_name": "get_feed_posts", "tool_arguments": {"sources": ["zvi"]}}'
+        # The feed fails, but it was tried, so saving is allowed afterwards
+        self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, feeds, SAVE, ANSWER, query="HN and Blogs?"))
+        self.assertIn("Call get_feed_posts first", self.prompts[2])
+        # An LLM that insists is not blocked, and a question without source words is never sent back
+        self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, SAVE, ANSWER, query="HN, no blogs"))
+        self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, ANSWER, query="what's new?"))
 
     async def test_report(self):
         def site(request):

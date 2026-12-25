@@ -93,6 +93,8 @@ class RunState:
     searched: bool = False       # has a read tool worked yet?
     saved: bool = False          # has save_to_daily_file worked yet?
     links_checked: bool = False  # were unknown links already sent back once?
+    tools_tried: set = field(default_factory=set)  # tools that ran, even if the website failed
+    sources_checked: bool = False  # was the LLM already told about a skipped source once?
     bad_replies: int = 0         # in a row
 
     # Only for the report at the end
@@ -685,6 +687,30 @@ def write_daily_file(path: Path, items: list):
 # ============================================================
 # Running a tool - a failure becomes a message for the LLM
 # ============================================================
+# Words in the question that mean the user wants this tool to be used
+TOOL_WORDS = {
+    "get_feed_posts": r"\b(blogs?|newsletters?|podcasts?)\b",
+    "search_hn_stories": r"\b(hn|hacker ?news)\b",
+    "get_hf_trending_papers": r"\bpapers?\b",
+    "get_new_github_repos": r"\b(github|repos?)\b",
+}
+
+
+def check_skipped_sources(user_query: str) -> str | None:
+    """Before saving or answering: did the LLM skip a kind of source the user named?
+
+    Returns what to do about it, or None. It only speaks up once per run, so a
+    question like "anything except podcasts" can't block the agent.
+    """
+    skipped = [name for name, words in TOOL_WORDS.items()
+               if re.search(words, user_query, re.IGNORECASE) and name not in run.tools_tried]
+    if not skipped or run.sources_checked:
+        return None
+    run.sources_checked = True
+    return (f"The user named a kind of source you have not searched yet. Call {' and '.join(skipped)} "
+            "first, one at a time. Then save and answer.")
+
+
 async def run_tool(name: str, args: dict) -> ToolResult:
     """Check the call, run the tool, and never crash.
 
@@ -908,13 +934,18 @@ async def run_agent(user_query: str, max_iterations: int = 10):
             # Asking for the same thing twice only wastes quota
             if this_call in earlier_calls:
                 problem = "You already have this result. Use it, or try something different."
-            else:
+            elif tool_name == "save_to_daily_file":
+                problem = check_skipped_sources(user_query)
+
+            if problem is None:
                 print(f"→ Calling tool: {tool_name}({tool_args})")
                 result = await run_tool(tool_name, tool_args)
                 print(f"→ Result: {result.content}")
                 messages.append({"role": "tool", "content": result.content})
                 run.bad_replies = run.bad_replies + 1 if result.bad_call else 0
                 run.reply_counts["wrong tool call" if result.bad_call else "good"] += 1
+                if not result.bad_call:
+                    run.tools_tried.add(tool_name)
                 # A failed call isn't remembered, so the LLM may try it again
                 if result.ok:
                     earlier_calls.add(this_call)
@@ -926,7 +957,7 @@ async def run_agent(user_query: str, max_iterations: int = 10):
 
         # It's a final answer - check it before accepting it
         elif "answer" in parsed and "tool_name" not in parsed:
-            problem = check_answer(parsed["answer"])
+            problem = check_skipped_sources(user_query) or check_answer(parsed["answer"])
             if problem is None:
                 # All checks passed: the run is done
                 answer = remove_unknown_links(parsed["answer"])
