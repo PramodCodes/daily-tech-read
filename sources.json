@@ -1,0 +1,16 @@
+[
+  {"id": "simon_willison", "name": "Simon Willison's Weblog", "type": "blog", "url": "https://www.simonwillison.net/atom/everything/"},
+  {"id": "zvi", "name": "Don't Worry About the Vase", "type": "blog", "url": "https://thezvi.substack.com/feed"},
+  {"id": "bens_bites", "name": "Ben's Bites", "type": "newsletter", "url": "https://www.bensbites.com/feed"},
+  {"id": "ai_news", "name": "AI News by Latent Space (formerly smol.ai News)", "type": "newsletter", "url": "https://latent.space/feeds/news.xml"},
+  {"id": "techmeme", "name": "Techmeme", "type": "news", "url": "https://www.techmeme.com/feed.xml"},
+  {"id": "openai", "name": "OpenAI News", "type": "lab_blog", "url": "https://openai.com/news/rss.xml"},
+  {"id": "deepmind", "name": "Google DeepMind Blog", "type": "lab_blog", "url": "https://deepmind.google/blog/rss.xml"},
+  {"id": "google_ai", "name": "Google AI Blog", "type": "lab_blog", "url": "https://blog.google/technology/ai/rss/"},
+  {"id": "ai_daily_brief", "name": "The AI Daily Brief", "type": "podcast", "url": "https://anchor.fm/s/f7cac464/podcast/rss"},
+  {"id": "ai_for_humans", "name": "AI For Humans", "type": "podcast", "url": "https://feeds.libsyn.com/469701/rss"},
+  {"id": "latent_space", "name": "Latent Space: The Podcast", "type": "podcast", "url": "https://latent.space/feeds/podcasts.xml"},
+  {"id": "cognitive_revolution", "name": "The Cognitive Revolution", "type": "podcast", "url": "https://feeds.megaphone.fm/RINTP3108857801"},
+  {"id": "big_technology", "name": "Big Technology Podcast", "type": "podcast", "url": "https://feeds.megaphone.fm/LI3617121267"},
+  {"id": "training_data", "name": "Training Data", "type": "podcast", "url": "https://feeds.megaphone.fm/trainingdata"}
+]
