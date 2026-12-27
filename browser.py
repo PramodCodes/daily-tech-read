@@ -82,8 +82,8 @@ def add_page(app: PrefabApp, address: str) -> str:
     return f"http://127.0.0.1:{server.server_port}{address}"
 
 
-async def show_page(ui: dict):
-    """Open the page an MCP tool returned, and wait until the browser has it.
+async def show_page(ui: dict) -> bool:
+    """Open the page an MCP tool returned, and wait until the browser has it. Returns False if it doesn't.
 
     Without the wait, the agent could end before the browser loads the page.
     """
@@ -91,8 +91,7 @@ async def show_page(ui: dict):
     link = add_page(PrefabApp.from_json(ui), address)
     print(f"  [dashboard: {link}]")
     await asyncio.to_thread(webbrowser.open, link)
-    if not await wait_until(lambda: address in loaded, PAGE_SECONDS):
-        print("  [the browser did not open the dashboard]")
+    return await wait_until(lambda: address in loaded, PAGE_SECONDS)
 
 
 def approval_card(question: str, address: str) -> PrefabApp:

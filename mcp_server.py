@@ -49,6 +49,7 @@ class Item:
 # Every item the tools returned, by normalized link. Links that are not in here were made up
 # by the LLM. The agent starts a new server for each run, so each run starts empty.
 known_items = {}
+declined = set()    # (file, link) of deletes the user said no to, so they are asked only once
 source_status = {}  # source name -> what happened, for the agent's run report
 
 
@@ -569,8 +570,16 @@ async def delete_daily_item(url: str, ctx: Context, day: str = "") -> str:
     """
     path, items = load_day(day)
     item = find_item(items, url, path.stem)
+    this_delete = (path, normalize_url(url))
+    if this_delete in declined:
+        raise Refused("The user already said no to deleting this, so nothing was changed. "
+                      "Don't ask again. Continue with the rest, and tell the user it was not done.")
     notes = f" Its {len(item.notes)} line(s) of notes are deleted too." if item.notes else ""
-    await ask_approval(ctx, f'Delete "{item.title}" ({item.url}) from {path.stem}?{notes}')
+    try:
+        await ask_approval(ctx, f'Delete "{item.title}" ({item.url}) from {path.stem}?{notes}')
+    except Refused:
+        declined.add(this_delete)
+        raise
     # Read the file again, because it may have changed while the user was deciding
     items = read_items(path)
     items.remove(find_item(items, url, path.stem))

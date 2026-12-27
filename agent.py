@@ -76,7 +76,7 @@ class RunState:
     # Every link the tools returned, normalized.
     # Links that are not in here were made up by the LLM.
     known_links: set = field(default_factory=set)
-    looked: bool = False         # has any tool worked yet?
+    looked: bool = False         # has any tool given a real answer yet? "Nothing is saved" is one too
     found_news: bool = False     # has an internet tool returned items yet?
     saved: bool = False          # has save_to_daily_file worked, or been refused?
     links_checked: bool = False  # were unknown links already sent back once?
@@ -351,7 +351,14 @@ async def run_tool(server: Client, name: str, args: dict) -> ToolResult:
         run.found_news = True
     # A tool with a UI also returns a Prefab page
     if "$prefab" in (result.structured_content or {}):
-        await browser.show_page(result.structured_content)
+        try:
+            shown = await browser.show_page(result.structured_content)
+        except Exception as e:
+            print(f"  [could not show the page: {type(e).__name__}: {e}]")
+            shown = False
+        if not shown:
+            return ToolResult(False, to_json({"error": "The page is ready, but the browser did not open it. "
+                                                       "Don't try again. Tell the user it was not shown."}), "failed")
     return ToolResult(True, content)
 
 
@@ -569,12 +576,12 @@ async def run_agent(user_query: str, server: Client, max_iterations: int = 15):
                     run.saved = True  # if refused, the LLM may answer without saving
                 # A failed call isn't remembered, so the LLM may try it again.
                 # A refused one is, so the user isn't asked the same thing twice.
-                if result.ok:
+                if result.ok or result.kind in ("not_found", "refused"):
                     run.looked = True
-                    if tool_name in CHANGES_FILE:
-                        # The file changed, so it makes sense to read or show it again
-                        earlier_calls = {call for call in earlier_calls
-                                         if call[0] not in ("read_daily_file", "show_dashboard")}
+                if result.ok and tool_name in CHANGES_FILE:
+                    # The file changed, so it makes sense to read or show it again
+                    earlier_calls = {call for call in earlier_calls
+                                     if call[0] not in ("read_daily_file", "show_dashboard")}
                 if result.ok or result.kind == "refused":
                     earlier_calls.add(this_call)
                 continue

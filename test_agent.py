@@ -42,7 +42,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         self.folder = Path(folder.name)
         self.sleep = AsyncMock()
         self.requests = []
-        self.pages = AsyncMock()                     # the browser, for dashboards
+        self.pages = AsyncMock(return_value=True)    # the browser, for dashboards
         self.approve = AsyncMock(return_value=True)  # the user, clicking Approve
         logging.getLogger("fastmcp").setLevel(logging.CRITICAL)
         self.site = lambda request: httpx.Response(200, json=HN)
@@ -71,6 +71,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         agent.run = agent.RunState()
         mcp_server.known_items.clear()
         mcp_server.source_status.clear()
+        mcp_server.declined.clear()
 
     async def call(self, name, args):
         """Call one tool through MCP, the way the agent does."""
@@ -204,6 +205,24 @@ class SavedItemsTests(Base):
         await self.run_replies(SEARCH, SAVE, self.DELETE, self.DELETE, ANSWER)
         self.assertEqual(self.approve.await_count, 1)
         self.assertIn("did not approve", self.prompts[3])
+
+    async def test_declined_delete_stays_declined_with_other_arguments(self):
+        self.approve.return_value = False
+        again = json.dumps({"tool_name": "delete_daily_item", "tool_arguments": {
+            "url": STORY + "/", "day": str(agent.date.today())}})
+        await self.run_replies(SEARCH, SAVE, self.DELETE, again, ANSWER)
+        self.assertEqual(self.approve.await_count, 1)
+        self.assertIn("already said no", self.prompts[4])
+
+    async def test_nothing_saved_is_an_answer(self):
+        self.assertEqual(await self.run_replies(self.SHOW, '{"answer": "Nothing is saved today."}',
+                                                query="Show me today's dashboard"), "Nothing is saved today.")
+
+    async def test_dashboard_that_did_not_open_is_reported(self):
+        for problem in ({"return_value": False}, {"side_effect": OSError("no port")}):
+            self.pages.configure_mock(**problem)
+            self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, self.SHOW, ANSWER, query="dashboard"))
+            self.assertIn("did not open it", self.prompts[3])
 
     async def test_question_about_saved_items_needs_no_search(self):
         await self.run_replies(SEARCH, SAVE, ANSWER)

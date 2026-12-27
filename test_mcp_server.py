@@ -31,6 +31,7 @@ class ContractTests(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         mcp_server.known_items.clear()
+        mcp_server.declined.clear()
         mcp_server.remember("A story", STORY, "Hacker News", "5 points")
         self.approve = True
         self.questions = []
@@ -93,6 +94,9 @@ class ContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_delete_needs_approval(self):
         self.approve = False
         self.assertIn("did not approve", await self.error("delete_daily_item", url=STORY))
+        self.assertIn("already said no", await self.error("delete_daily_item", url=STORY))
+        self.assertEqual(len(self.questions), 1)
+        mcp_server.declined.clear()
         self.assertIn("could not be asked", await self.error("delete_daily_item", url=STORY, can_ask=False))
 
     async def test_errors_say_what_to_do_next(self):

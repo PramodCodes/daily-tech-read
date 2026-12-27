@@ -68,6 +68,8 @@ python agent.py 2>&1 | tee logs/example-1.txt
 | File: delete | `delete_daily_item` | Deletes one item, after you approve |
 | UI | `show_dashboard` | Shows a day's items on a Prefab page |
 
+The dashboard tab keeps working after the agent ends, but it can't be reloaded. Ask for it again instead.
+
 ## Safety
 
 - **Approval:** before deleting, a card opens in your browser and names the exact item. If you decline, or don't answer within 2 minutes, nothing is deleted.
