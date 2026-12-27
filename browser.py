@@ -18,6 +18,7 @@ from prefab_ui.components.control_flow import Else, If
 from prefab_ui.rx import STATE
 
 APPROVAL_SECONDS = 120  # no answer by then means no
+DATA_START = '<script id="prefab:initial-data" type="application/json">'
 PAGE_SECONDS = 20       # how long the browser may take to load a page
 
 pages = {}      # address -> HTML
@@ -78,7 +79,12 @@ def add_page(app: PrefabApp, address: str) -> str:
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)  # port 0: any free port
         threading.Thread(target=server.serve_forever, daemon=True).start()
     # "bundled" puts everything Prefab needs into the page, so it also works offline
-    pages[address] = app.html(renderer_mode="bundled")
+    page = app.html(renderer_mode="bundled")
+    # The page's data is the JSON in its last <script>. A title with "<!--<script>" in it would
+    # confuse the browser and leave the page empty, so write every "<" in the JSON as \u003c.
+    start = page.rindex(DATA_START) + len(DATA_START)
+    end = page.index("</script>", start)
+    pages[address] = page[:start] + page[start:end].replace("<", "\\u003c") + page[end:]
     return f"http://127.0.0.1:{server.server_port}{address}"
 
 

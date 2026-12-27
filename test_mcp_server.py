@@ -6,6 +6,8 @@ Run:  python -m unittest test_mcp_server
 """
 import json
 import logging
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -90,6 +92,12 @@ class ContractTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("read-only", await self.error(name, **args))
             self.assertEqual(self.questions, [])
             self.assertEqual(len((await self.call("read_daily_file"))["items"]), 1)
+
+    async def test_mistyped_option_does_not_give_full_access(self):
+        server = subprocess.run([sys.executable, mcp_server.__file__, "--readonly"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(server.returncode, 0)
+        self.assertIn("unrecognized arguments", server.stderr)
 
     async def test_delete_needs_approval(self):
         self.approve = False

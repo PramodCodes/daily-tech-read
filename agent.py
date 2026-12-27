@@ -82,6 +82,7 @@ class RunState:
     links_checked: bool = False  # were unknown links already sent back once?
     tools_tried: set = field(default_factory=set)  # tools that ran, even if the website failed
     sources_checked: bool = False  # was the LLM already told about a skipped source once?
+    empty_checked: bool = False  # was an answer without any tool result already sent back once?
     dashboard_checked: bool = False  # was it already told about a missing dashboard once?
     bad_replies: int = 0         # in a row
 
@@ -90,6 +91,7 @@ class RunState:
     source_status: dict = field(default_factory=dict)  # source name -> what happened
     reply_counts: Counter = field(default_factory=Counter)
     invented_links: set = field(default_factory=set)
+    changes: list = field(default_factory=list)  # what happened to every change the LLM tried
 
 
 run = RunState()
@@ -467,6 +469,10 @@ def print_report():
         print(f"  {kind}: {run.reply_counts[kind]}")
     print(f"  messy JSON that was repaired: {run.reply_counts['repaired']}")
     print(f"Invented links blocked: {', '.join(sorted(run.invented_links)) or 'none'}")
+    # The tools report this, not the LLM, so it also shows when the answer claims something else
+    print("Changes to saved items:")
+    for change in run.changes or ["none"]:
+        print(f"  {change}")
     print("Not checked: whether the wording of the answer is accurate or uncertain.")
     print(f"LLM calls used: {run.llm_calls}")
 
@@ -477,8 +483,11 @@ def check_answer(answer) -> str | None:
         return "answer must be text, and not empty."
     unknown = unknown_links(answer)
     run.invented_links.update(unknown)
-    if not run.looked:
-        return "No tool has returned anything yet. Search with a tool first, do not answer from memory."
+    if not run.looked and not (run.tools_tried and run.empty_checked):
+        # If every tool failed, the LLM may say so, but only after one more push to try something else
+        run.empty_checked = bool(run.tools_tried)
+        return ("No tool has returned anything yet. Search with a tool first, do not answer from memory. "
+                "If the tools keep failing, answer only with what failed.")
     if run.found_news and not run.saved:
         return "Save the items first with save_to_daily_file."
     if unknown and not run.links_checked:
@@ -578,6 +587,8 @@ async def run_agent(user_query: str, server: Client, max_iterations: int = 15):
                 # A refused one is, so the user isn't asked the same thing twice.
                 if result.ok or result.kind in ("not_found", "refused"):
                     run.looked = True
+                if tool_name in CHANGES_FILE and not bad_call:
+                    run.changes.append(f"{tool_name}: {result.content if result.ok else 'NOT DONE, ' + result.kind}")
                 if result.ok and tool_name in CHANGES_FILE:
                     # The file changed, so it makes sense to read or show it again
                     earlier_calls = {call for call in earlier_calls

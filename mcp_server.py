@@ -6,10 +6,10 @@ agent.py starts it for you. To let another MCP client use it:
   python mcp_server.py               every tool, deleting asks for approval
   python mcp_server.py --read-only   tools that change data are refused
 """
+import argparse
 import asyncio
 import inspect
 import re
-import sys
 import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -32,7 +32,7 @@ from common import FOLDER, SOURCES, ConnectionProblem, clean, normalize_url, ret
 
 TOOL_TIMEOUT_SECONDS = 15
 DIGEST_FOLDER = FOLDER / "digests"
-READ_ONLY = "--read-only" in sys.argv[1:]
+READ_ONLY = False  # True after starting with --read-only
 
 
 @dataclass
@@ -651,5 +651,9 @@ async def show_dashboard(day: str = "") -> ToolResult:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="The Daily Tech Read MCP server.")
+    parser.add_argument("--read-only", action="store_true", help="refuse every tool that changes data")
+    # A mistyped option stops the server here, instead of starting it with full access
+    READ_ONLY = parser.parse_args().read_only
     # The agent reads stdout, so nothing else may be printed there
     mcp.run(show_banner=False, log_level="CRITICAL")

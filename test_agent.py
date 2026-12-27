@@ -6,6 +6,7 @@ import json
 import logging
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -218,6 +219,20 @@ class SavedItemsTests(Base):
         self.assertEqual(await self.run_replies(self.SHOW, '{"answer": "Nothing is saved today."}',
                                                 query="Show me today's dashboard"), "Nothing is saved today.")
 
+    async def test_failure_can_be_reported_when_nothing_worked(self):
+        self.pages.return_value = False
+        sorry = '{"answer": "It could not be shown."}'
+        await self.run_replies(SEARCH, SAVE, ANSWER)
+        self.assertEqual(await self.run_replies(self.SHOW, sorry, sorry, query="Show today"), "It could not be shown.")
+        self.site = lambda request: httpx.Response(404)
+        self.assertEqual(await self.run_replies(SEARCH, sorry, sorry), "It could not be shown.")
+
+    async def test_report_shows_what_really_changed(self):
+        self.approve.return_value = False
+        await self.run_replies(SEARCH, SAVE, self.DELETE, '{"answer": "I deleted it."}')
+        self.assertIn('"added": 1', agent.run.changes[0])
+        self.assertEqual(agent.run.changes[1], "delete_daily_item: NOT DONE, refused")
+
     async def test_dashboard_that_did_not_open_is_reported(self):
         for problem in ({"return_value": False}, {"side_effect": OSError("no port")}):
             self.pages.configure_mock(**problem)
@@ -263,6 +278,13 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         for body in ('{"approve": false}', '{"approve": "yes"}', "[]", "junk"):
             self.assertFalse(await self.ask((None, body)))
         self.assertFalse(await self.ask())  # no answer in time
+
+    async def test_strange_titles_cannot_break_a_page(self):
+        with patch.object(browser, "server", unittest.mock.Mock(server_port=1)):
+            browser.add_page(browser.approval_card('Delete "<!--<script>"?', "/x"), "/x")
+        data = browser.pages.pop("/x").split(browser.DATA_START)[-1].split("</script>")[0]
+        self.assertNotIn("<", data)
+        self.assertIn("<!--<script>", json.loads(data)["state"]["question"])
 
     async def test_other_addresses_and_second_clicks_are_refused(self):
         self.assertFalse(await self.ask(("/guess", '{"approve": true}'), (None, '{"approve": false}'),
