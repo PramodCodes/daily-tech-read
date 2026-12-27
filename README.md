@@ -2,6 +2,15 @@
 
 An AI news agent in plain Python. It calls Gemini in a loop, fetches live news with tools, prints every step, and saves the best items to one Markdown file per day.
 
+The tools live in an MCP server. It can search the internet, manage the saved items, and show them on a [Prefab](https://prefab.prefect.io/docs/welcome) dashboard in your browser.
+
+| File | What it does |
+|---|---|
+| `agent.py` | The Gemini loop. Starts the MCP server and calls its tools |
+| `mcp_server.py` | Every tool, the permissions and the error messages |
+| `browser.py` | Opens the dashboard and the approval card in a browser tab |
+| `common.py` | Small helpers that the others share |
+
 ## Setup
 
 ```
@@ -25,6 +34,13 @@ To stay on the free tier, create the key in a project without billing in [AI Stu
 ```
 python agent.py
 python agent.py "Any new open-source LLM repos this week?"
+python agent.py --read-only "Show me today's dashboard"
+```
+
+One question that uses the internet, the file and the dashboard:
+
+```
+python agent.py "Find the top 5 AI agent stories this week on Hacker News and GitHub, save them to today's file, delete the least useful one, and show me the rest on a dashboard."
 ```
 
 Results go to `digests/YYYY-MM-DD.md`. A second run on the same day merges into that file and skips duplicates.
@@ -35,22 +51,33 @@ To save a console log as well:
 
 ```
 mkdir -p logs
-python agent.py | tee logs/example-1.txt
+python agent.py 2>&1 | tee logs/example-1.txt
 ```
 
 ## Tools
 
-| Tool | What it does |
-|---|---|
-| `get_feed_posts` | Newest posts from up to 5 of the feeds in [`sources.json`](sources.json) |
-| `search_hn_stories` | Recent Hacker News stories for a keyword |
-| `get_hf_trending_papers` | Popular papers on Hugging Face |
-| `get_new_github_repos` | Most-starred new GitHub repos for a topic |
-| `save_to_daily_file` | Saves chosen items to today's file |
+| Kind | Tool | What it does |
+|---|---|---|
+| Internet | `get_feed_posts` | Newest posts from up to 5 of the feeds in [`sources.json`](sources.json) |
+| Internet | `search_hn_stories` | Recent Hacker News stories for a keyword |
+| Internet | `get_hf_trending_papers` | Popular papers on Hugging Face |
+| Internet | `get_new_github_repos` | Most-starred new GitHub repos for a topic |
+| File: create | `save_to_daily_file` | Saves chosen items to today's file |
+| File: read | `read_daily_file` | Returns the items saved on a day |
+| File: update | `update_daily_item` | Changes an item's top pick or adds a note |
+| File: delete | `delete_daily_item` | Deletes one item, after you approve |
+| UI | `show_dashboard` | Shows a day's items on a Prefab page |
+
+## Safety
+
+- **Approval:** before deleting, a card opens in your browser and names the exact item. If you decline, or don't answer within 2 minutes, nothing is deleted.
+- **Read-only:** with `--read-only`, the server refuses to save, update or delete. The LLM can't get around this.
+- **Limits:** only links that a tool really returned can be saved. The file tools accept a date, never a file path.
+- **Errors:** every error tells the LLM what to do next, such as "Call read_daily_file to see the saved links, then try again."
 
 ## Examples
 
-Each log shows the question, every LLM reply, tool call and result, and the final answer.
+These logs are from assignment 3, before the MCP server. Each log shows the question, every LLM reply, tool call and result, and the final answer.
 
 | Question | Tools the agent used, in order | Log |
 |---|---|---|
@@ -71,7 +98,7 @@ Each log shows the question, every LLM reply, tool call and result, and the fina
 
 ## Tests
 
-These use made-up replies and websites, so they need no key or network.
+These use made-up replies and websites, so they need no key or network. `test_mcp_server.py` holds the contract tests: they call the server through a real MCP client, without an LLM.
 
 ```
 python -m unittest
