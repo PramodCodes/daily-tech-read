@@ -1,0 +1,77 @@
+# Once a day: run the agent, commit the updated news.db, and publish the website on GitHub Pages.
+# GitHub only runs the schedule from the default branch (main).
+#
+# Needs, in the repo's Settings:
+#   Secrets and variables > Actions: a secret named GEMINI_API_KEY
+#   Pages: Source set to "GitHub Actions"
+name: Daily news
+
+on:
+  schedule:
+    # Not on the full hour, when GitHub is busiest and may delay or skip runs
+    - cron: "17 7 * * *"
+      timezone: "Asia/Kolkata"
+  workflow_dispatch:  # the "Run workflow" button
+
+# Never two runs at once, because both would change news.db
+concurrency: daily-news
+
+permissions: {}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write  # to push news.db
+    env:
+      NEWS_DB: news.db
+      TZ: Asia/Kolkata  # so "today" is the same day as in the schedule
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      # Fails if the agent stops without an answer. The site then stays as it was.
+      - name: Find and save today's news
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: >
+          python agent.py "Find the 10 best AI stories from the last 24 hours on Hacker News, papers,
+          GitHub and blogs. Save them and mark the 3 best."
+
+      # The same file is updated every day. Git history keeps the earlier versions as a backup.
+      - name: Commit the latest news.db
+        run: |
+          git add news.db
+          if git diff --cached --quiet; then
+            echo "::warning::The agent saved nothing new today."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update news.db for $(date +%F)"
+          git pull --rebase
+          git push
+
+      - run: python build_site.py
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  # Only this job knows about GitHub Pages. Another host would replace it and the upload step above.
+  publish:
+    needs: update
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -631,10 +631,10 @@ async def run_agent(user_query: str, server: Client, max_iterations: int = 15):
 # ============================================================
 # Run the agent!
 # ============================================================
-async def main(user_query: str, read_only: bool):
-    """Start the MCP server, run the agent, and stop the server again."""
+async def main(user_query: str, read_only: bool) -> str | None:
+    """Start the MCP server, run the agent, and stop the server again. Returns the agent's answer, or None."""
     async with start_server(read_only) as server:
-        await run_agent(user_query, server)
+        return await run_agent(user_query, server)
 
 
 if __name__ == "__main__":
@@ -646,4 +646,5 @@ if __name__ == "__main__":
     parser.add_argument("--read-only", action="store_true", help="refuse every tool that changes saved items")
     parser.add_argument("question", nargs="*")
     options = parser.parse_args()
-    asyncio.run(main(" ".join(options.question) or DEFAULT_QUERY, options.read_only))
+    if asyncio.run(main(" ".join(options.question) or DEFAULT_QUERY, options.read_only)) is None:
+        sys.exit(1)  # tells the daily website job that the run failed

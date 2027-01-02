@@ -10,6 +10,7 @@ The tools live in an MCP server. It can search the internet, manage the saved it
 | `mcp_server.py` | Every tool, the permissions and the error messages |
 | `database.py` | The SQLite table and everything that reads or changes it |
 | `browser.py` | Opens the dashboard and the approval card in a browser tab |
+| `build_site.py` | Turns the saved news into web pages |
 | `common.py` | Small helpers that the others share |
 
 ## Setup
@@ -62,6 +63,19 @@ To save a console log as well:
 mkdir -p logs
 python agent.py 2>&1 | tee logs/example-1.txt
 ```
+
+## Daily website
+
+[`daily.yml`](.github/workflows/daily.yml) runs the agent every day around 7:17 AM India time, commits the updated `news.db`, and publishes the site on GitHub Pages. Each run updates the same file, and earlier versions stay in the Git history.
+
+It starts once the file is on the `main` branch. Before that, in the repo's settings:
+
+1. Under **Secrets and variables > Actions**, add a secret named `GEMINI_API_KEY`.
+2. Under **Pages**, set **Source** to **GitHub Actions**.
+
+To start a run yourself, open **Actions > Daily news > Run workflow**. Only this job should change `news.db`, because Git can't merge two versions of it.
+
+To see the site with your own saved news, run `python build_site.py` and open `_site/index.html`.
 
 ## Tools
 
