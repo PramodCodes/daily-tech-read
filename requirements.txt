@@ -2,3 +2,6 @@ google-genai>=3.12
 python-dotenv
 httpx
 feedparser
+# Pinned, because Prefab changes often
+fastmcp[apps]==4.2.11
+prefab-ui==0.22.0
