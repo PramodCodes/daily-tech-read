@@ -3,8 +3,11 @@
 Run:  python -m unittest
 """
 import json
+import logging
+import sqlite3
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +16,10 @@ import httpx2
 from google.genai import errors
 
 import agent
+import browser
+import common
+import database
+import mcp_server
 
 # Made-up website data
 STORY = "https://example.com/story"
@@ -24,13 +31,13 @@ FEED = b"""<rss version="2.0"><channel><title>x</title>
 
 # Made-up LLM replies
 SEARCH = '{"reason": "r", "tool_name": "search_hn_stories", "tool_arguments": {"keyword": "agent", "hours": 24}}'
-SAVE = json.dumps({"reason": "r", "tool_name": "save_to_daily_file",
+SAVE = json.dumps({"reason": "r", "tool_name": "save_items",
                    "tool_arguments": {"items": [{"url": STORY, "top_pick": True}]}})
 ANSWER = json.dumps({"reason": "r", "answer": f"1. [A story]({STORY})."})
 
 
 class Base(unittest.IsolatedAsyncioTestCase):
-    """Shared setup: fake websites, no real waiting, no printing, and a temporary digests folder."""
+    """Shared setup: fake websites, no real waiting, no printing, and a temporary database."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -38,6 +45,9 @@ class Base(unittest.IsolatedAsyncioTestCase):
         self.folder = Path(folder.name)
         self.sleep = AsyncMock()
         self.requests = []
+        self.pages = AsyncMock(return_value=True)    # the browser, for dashboards
+        self.approve = AsyncMock(return_value=True)  # the user, clicking Approve
+        logging.getLogger("fastmcp").setLevel(logging.CRITICAL)
         self.site = lambda request: httpx.Response(200, json=HN)
         real_client = httpx.AsyncClient
 
@@ -46,22 +56,44 @@ class Base(unittest.IsolatedAsyncioTestCase):
             return self.site(request)
 
         for patcher in (
-            patch.object(agent, "DIGEST_FOLDER", self.folder / "digests"),
-            patch.object(agent.asyncio, "sleep", self.sleep),
-            patch.object(agent.httpx, "AsyncClient", lambda **kw: real_client(
+            patch.object(database, "DB_FILE", self.folder / "test.db"),
+            patch.object(database, "OLD_DIGESTS", self.folder / "digests"),
+            patch.object(common.asyncio, "sleep", self.sleep),
+            patch.object(mcp_server.httpx, "AsyncClient", lambda **kw: real_client(
                 transport=httpx.MockTransport(answer_request), **kw)),
             patch("builtins.print"),
+            patch.object(browser, "show_page", self.pages),
+            patch.object(browser, "ask", self.approve),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        agent.run = agent.RunState()
+        self.new_run()
         agent.last_llm_start = None
+
+    def new_run(self):
+        """Forget everything from earlier runs, like a new agent with a new server."""
+        agent.run = agent.RunState()
+        mcp_server.known_items.clear()
+        mcp_server.source_status.clear()
+        mcp_server.declined.clear()
+
+    def saved(self):
+        """Return today's saved items."""
+        with database.open_db() as db:
+            return database.get_day(db, str(agent.date.today()))
+
+    async def call(self, name, args):
+        """Call one tool through MCP, the way the agent does."""
+        async with agent.connect(mcp_server.mcp) as server:
+            return await agent.run_tool(server, name, args)
 
     async def run_replies(self, *replies, query="news?"):
         """Run the agent with these LLM replies. Keeps every prompt that was sent."""
         self.llm = AsyncMock(side_effect=replies)
+        self.new_run()
         with patch.object(agent, "call_llm", self.llm):
-            answer = await agent.run_agent(query)
+            async with agent.connect(mcp_server.mcp) as server:
+                answer = await agent.run_agent(query, server)
         self.prompts = [call.args[1] for call in self.llm.await_args_list]
         return answer
 
@@ -110,8 +142,8 @@ class LoopTests(Base):
 
     async def test_failing_websites_are_not_counted_as_bad_replies(self):
         self.site = lambda request: httpx.Response(404)
-        await self.run_replies(*[SEARCH] * 10)
-        self.assertEqual(self.llm.await_count, 10)
+        await self.run_replies(*[SEARCH] * 15)
+        self.assertEqual(self.llm.await_count, 15)
 
     async def test_skipped_source_is_sent_back_once(self):
         self.site = lambda request: (httpx.Response(200, json=HN) if "algolia" in request.url.host
@@ -158,6 +190,116 @@ class LoopTests(Base):
         self.assertIn("one of these two formats", self.prompts[2].split("Assistant:")[-1])
 
 
+class SavedItemsTests(Base):
+    """Prompts that change saved items, need approval, or show the dashboard."""
+    DELETE = json.dumps({"tool_name": "delete_item", "tool_arguments": {"url": STORY}})
+    SHOW = '{"tool_name": "show_dashboard", "tool_arguments": {}}'
+
+    async def test_one_prompt_uses_internet_file_and_dashboard(self):
+        self.site = lambda request: httpx.Response(200, json={"hits": HN["hits"] + [
+            {"title": "Other", "url": "https://example.com/other", "objectID": "2"}]})
+        save = json.dumps({"tool_name": "save_items", "tool_arguments": {"items": [
+            {"url": STORY, "top_pick": False}, {"url": "https://example.com/other", "top_pick": True}]}})
+        answer = await self.run_replies(SEARCH, save, self.DELETE, ANSWER, self.SHOW, ANSWER,
+                                        query="Find news, delete one, show a dashboard")
+        self.assertIsNotNone(answer)
+        self.assertIn(STORY, self.approve.await_args.args[0])
+        self.assertIn("Call show_dashboard first", self.prompts[4])  # the LLM forgot it once
+        page = json.dumps(self.pages.await_args.args[0])
+        self.assertIn("Other", page)
+        self.assertNotIn("A story", page)
+
+    async def test_declined_delete_is_asked_only_once(self):
+        self.approve.return_value = False
+        await self.run_replies(SEARCH, SAVE, self.DELETE, self.DELETE, ANSWER)
+        self.assertEqual(self.approve.await_count, 1)
+        self.assertIn("did not approve", self.prompts[3])
+
+    async def test_declined_delete_stays_declined_with_other_arguments(self):
+        self.approve.return_value = False
+        again = json.dumps({"tool_name": "delete_item", "tool_arguments": {
+            "url": STORY + "/"}})
+        await self.run_replies(SEARCH, SAVE, self.DELETE, again, ANSWER)
+        self.assertEqual(self.approve.await_count, 1)
+        self.assertIn("already said no", self.prompts[4])
+
+    async def test_nothing_saved_is_an_answer(self):
+        self.assertEqual(await self.run_replies(self.SHOW, '{"answer": "Nothing is saved today."}',
+                                                query="Show me today's dashboard"), "Nothing is saved today.")
+
+    async def test_failure_can_be_reported_when_nothing_worked(self):
+        self.pages.return_value = False
+        sorry = '{"answer": "It could not be shown."}'
+        await self.run_replies(SEARCH, SAVE, ANSWER)
+        self.assertEqual(await self.run_replies(self.SHOW, sorry, sorry, query="Show today"), "It could not be shown.")
+        self.site = lambda request: httpx.Response(404)
+        self.assertEqual(await self.run_replies(SEARCH, sorry, sorry), "It could not be shown.")
+
+    async def test_report_shows_what_really_changed(self):
+        self.approve.return_value = False
+        await self.run_replies(SEARCH, SAVE, self.DELETE, '{"answer": "I deleted it."}')
+        self.assertIn('"added": 1', agent.run.changes[0])
+        self.assertEqual(agent.run.changes[1], "delete_item: NOT DONE, refused")
+
+    async def test_dashboard_that_did_not_open_is_reported(self):
+        for problem in ({"return_value": False}, {"side_effect": OSError("no port")}):
+            self.pages.configure_mock(**problem)
+            self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, self.SHOW, ANSWER, query="dashboard"))
+            self.assertIn("did not open it", self.prompts[3])
+
+    async def test_question_about_saved_items_needs_no_search(self):
+        await self.run_replies(SEARCH, SAVE, ANSWER)
+        self.assertIsNotNone(await self.run_replies(self.DELETE, ANSWER.replace(STORY, "x"), query="Delete the HN one"))
+
+    async def test_read_only_run_can_still_answer(self):
+        with patch.object(mcp_server, "READ_ONLY", True):
+            self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, ANSWER))
+        self.assertIn("read-only", self.prompts[2])
+        self.assertEqual(self.saved(), [])
+
+    async def test_changed_file_can_be_shown_again(self):
+        await self.run_replies(SEARCH, SAVE, self.SHOW, self.SHOW, SAVE.replace("true", "false"), self.SHOW, ANSWER)
+        self.assertEqual(self.pages.await_count, 2)
+
+
+class BrowserTests(unittest.IsolatedAsyncioTestCase):
+    """The approval card, with a made-up browser that sends the click."""
+
+    def setUp(self):
+        logging.getLogger("asyncio").setLevel(logging.ERROR)  # building a page takes 0.1s, which it warns about
+
+    async def ask(self, *clicks):
+        """Ask for approval while the browser sends these (path or None, body) clicks. Notes their status codes."""
+        self.codes = []
+
+        def open_page(link):
+            for path, body in clicks:
+                url = link if path is None else link.rsplit("/", 1)[0] + path
+                self.codes.append(httpx.post(url, content=body, trust_env=False).status_code)
+
+        with patch.object(browser.webbrowser, "open", open_page), patch("builtins.print"), \
+                patch.object(browser, "APPROVAL_SECONDS", 0.3):
+            return await browser.ask("Delete it?")
+
+    async def test_only_a_clear_approve_counts(self):
+        self.assertTrue(await self.ask((None, '{"approve": true}')))
+        for body in ('{"approve": false}', '{"approve": "yes"}', "[]", "junk"):
+            self.assertFalse(await self.ask((None, body)))
+        self.assertFalse(await self.ask())  # no answer in time
+
+    async def test_strange_titles_cannot_break_a_page(self):
+        with patch.object(browser, "server", unittest.mock.Mock(server_port=1)):
+            browser.add_page(browser.approval_card('Delete "<!--<script>"?', "/x"), "/x")
+        data = browser.pages.pop("/x").split(browser.DATA_START)[-1].split("</script>")[0]
+        self.assertNotIn("<", data)
+        self.assertIn("<!--<script>", json.loads(data)["state"]["question"])
+
+    async def test_other_addresses_and_second_clicks_are_refused(self):
+        self.assertFalse(await self.ask(("/guess", '{"approve": true}'), (None, '{"approve": false}'),
+                                        (None, '{"approve": true}')))
+        self.assertEqual(self.codes, [410, 200, 410])
+
+
 class ParserTests(unittest.TestCase):
     """Messy LLM text, and finding links in an answer."""
 
@@ -175,7 +317,7 @@ class ParserTests(unittest.TestCase):
 
     def test_links(self):
         agent.run = agent.RunState()
-        agent.remember("t", "https://a.com/x_(y)", "s", "")
+        agent.run.known_links.add(agent.normalize_url("https://a.com/x_(y)"))
         self.assertEqual(agent.unknown_links("([t](http://www.a.com/x_(y)/?utm_source=z)), **https://b.com/**"),
                          ["https://b.com/"])
 
@@ -185,36 +327,35 @@ class ToolTests(Base):
 
     async def error(self, name, args):
         """Run a tool that should fail, and return its error message."""
-        result = await agent.run_tool(name, args)
+        result = await self.call(name, args)
         self.assertFalse(result.ok)
         return json.loads(result.content)["error"]
 
     async def test_system_prompt_describes_every_tool(self):
-        prompt = agent.build_system_prompt()
-        self.assertEqual(len(agent.tools), 5)
-        for name, func in agent.tools.items():
-            self.assertIn(f"{name}(", prompt)
-            self.assertIn("Example: " + name, func.__doc__)
-        self.assertIn("simon_willison, zvi", prompt)
+        async with agent.connect(mcp_server.mcp) as server:
+            tools = await server.list_tools()
+        prompt = agent.build_system_prompt(tools)
+        for tool in tools:
+            self.assertIn(f". {tool.name}\n", prompt)
         self.assertNotRegex(prompt, "<(TODAY|TOOLS|SOURCE_IDS)>")
 
     async def test_bad_calls_explain_the_fix(self):
         for name, args, expected in (
             ("nope", {}, "Available: get_feed_posts"),
-            (["x"], {}, "Unknown tool"),
-            ("search_hn_stories", [], "must be a JSON object"),
+            (["x"], {}, "tool_name must be text"),
+            ("search_hn_stories", [], "a JSON object"),
             ("search_hn_stories", {"keyword": "x"}, "'hours'"),
             ("search_hn_stories", {"keyword": "x", "hours": 1, "z": 1}, "'z'"),
             ("search_hn_stories", {"keyword": " ", "hours": 1}, "one or two words"),
             ("search_hn_stories", {"keyword": "x", "hours": 999}, "from 1 to 168"),
-            ("get_feed_posts", {"sources": "zvi"}, "must be a list"),
+            ("get_feed_posts", {"sources": "zvi"}, "valid array"),
             ("get_feed_posts", {"sources": ["anthropic"]}, "Use one of: simon_willison"),
-            ("get_feed_posts", {"sources": ["zvi"], "limit": "five"}, "from 1 to 5. Got 'five'"),
-            ("get_hf_trending_papers", {"limit": True}, "from 1 to 20"),
+            ("get_feed_posts", {"sources": ["zvi"], "limit": "five"}, "'limit': Input should be a valid integer"),
+            ("get_hf_trending_papers", {"limit": True}, "valid integer"),
             ("get_new_github_repos", {"topic": "AI agents", "days": 7}, "ai-agents"),
-            ("save_to_daily_file", {"items": []}, "at least 1"),
-            ("save_to_daily_file", {"items": [{"top_pick": True}]}, "Item 1 has no url"),
-            ("save_to_daily_file", {"items": [{"url": "https://fake.com", "top_pick": True}]}, "not returned by any"),
+            ("save_items", {"items": []}, "at least 1"),
+            ("save_items", {"items": [{"top_pick": True}]}, "Item 1 has no url"),
+            ("save_items", {"items": [{"url": "https://fake.com", "top_pick": True}]}, "not returned by any"),
         ):
             self.assertIn(expected, await self.error(name, args))
         self.assertEqual(self.requests, [])
@@ -222,7 +363,7 @@ class ToolTests(Base):
     async def test_one_failed_feed_keeps_the_others(self):
         self.site = lambda request: (httpx.Response(200, content=FEED) if "substack" in request.url.host
                                      else httpx.Response(404))
-        result = json.loads((await agent.run_tool("get_feed_posts", {"sources": ["zvi", "openai"]})).content)
+        result = json.loads((await self.call("get_feed_posts", {"sources": ["zvi", "openai"]})).content)
         self.assertEqual([post["title"] for post in result["posts"]], ["New", "Old"])
         self.assertEqual(result["posts"][0]["summary"], "Hi & bye")
         self.assertIn("OpenAI News: refused", result["errors"][0])
@@ -231,7 +372,7 @@ class ToolTests(Base):
         episode = '<item><title>{0}</title><link>{1}</link><enclosure url="https://audio.com/{0}.mp3"/></item>'
         feed = "<rss version='2.0'><channel>" + episode.format("one", "https://show.com/") + episode.format(
             "two", "") + episode.format("three", "https://show.com/ep3") + "</channel></rss>"
-        posts = agent.read_feed({"name": "Show"}, feed.encode(), 5)
+        posts = mcp_server.read_feed({"name": "Show"}, feed.encode(), 5)
         self.assertEqual([post["url"] for post in posts],
                          ["https://audio.com/one.mp3", "https://audio.com/two.mp3", "https://show.com/ep3"])
 
@@ -248,46 +389,71 @@ class ToolTests(Base):
         self.assertIn("KeyError", await self.error("search_hn_stories", {"keyword": "x", "hours": 1}))
 
 
-class DailyFileTests(Base):
+class DatabaseTests(Base):
     """Saving, merging and removing duplicates."""
 
     async def save(self, *items):
         """Save (url, top_pick) pairs and return the tool's result."""
-        return json.loads((await agent.run_tool(
-            "save_to_daily_file", {"items": [{"url": u, "top_pick": t} for u, t in items]})).content)
+        return json.loads((await self.call(
+            "save_items", {"items": [{"url": u, "top_pick": t} for u, t in items]})).content)
 
-    async def test_second_run_merges_into_one_file(self):
-        agent.remember("A story", STORY, "Hacker News", "s")
-        agent.remember("Other", "https://example.com/other", "GitHub", "")
+    async def test_second_run_on_the_same_day_merges(self):
+        mcp_server.remember("A story", STORY, "Hacker News", "s")
+        mcp_server.remember("Other", "https://example.com/other", "GitHub", "")
         self.assertEqual((await self.save((STORY, False)))["added"], 1)
 
-        agent.run = agent.RunState()  # a new run on the same day
-        agent.remember("Renamed", "http://www.example.com/story/?utm_source=x#top", "Techmeme", "s2")
-        agent.remember("a  STORY", "https://mirror.com/a", "Zvi", "s3")
-        agent.remember("Third", "https://example.com/third", "GitHub", "")
+        self.new_run()  # a new run on the same day
+        mcp_server.remember("Renamed", "http://www.example.com/story/?utm_source=x#top", "Techmeme", "s2")
+        mcp_server.remember("a  STORY", "https://mirror.com/a", "Zvi", "s3")
+        mcp_server.remember("Third", "https://example.com/third", "GitHub", "")
         result = await self.save(("https://example.com/story", True), ("https://mirror.com/a", False),
                                  ("https://example.com/third", False))
         self.assertEqual((result["added"], result["duplicates"], result["total"]), (1, 2, 2))
 
-        files = list((self.folder / "digests").iterdir())
-        self.assertEqual(len(files), 1)
-        first = agent.read_daily_file(files[0])[0]
+        first = self.saved()[0]
         self.assertEqual((first.title, first.url, first.summary, first.top_pick),
                          ("A story", STORY, "s", True))
         self.assertEqual(first.sources, ["Hacker News", "Techmeme", "Zvi"])
 
-    async def test_notes_added_by_hand_are_kept(self):
-        agent.remember("A story", STORY, "Hacker News", "s")
-        path = self.folder / "digests" / (await self.save((STORY, False)))["file"].split("/")[1]
-        path.write_text(path.read_text(encoding="utf-8") + "my note\n", encoding="utf-8")
-        await self.save((STORY, False))
-        self.assertIn("my note", path.read_text(encoding="utf-8"))
+    async def test_story_from_an_earlier_day_is_not_repeated(self):
+        with database.open_db() as db:
+            database.insert(db, database.Item("A story", STORY), "2026-01-31")
+        mcp_server.remember("A story", STORY, "Hacker News", "s")
+        result = await self.save((STORY, True))
+        self.assertEqual((result["added"], result["total"]), (0, 0))
+        self.assertEqual(result["saved_on_earlier_days"], [{"title": "A story", "day": "2026-01-31"}])
+
+    async def test_old_digests_are_copied_once(self):
+        folder = self.folder / "digests"
+        folder.mkdir()
+        block = f"## ⭐ A story\n- Link: {STORY}\n- Sources: HN, Zvi\n- Summary: s\n"
+        (folder / "2026-01-30.md").write_text(f"# x\n\n{block}my note\n", encoding="utf-8")
+        (folder / "2026-01-31.md").write_text(f"# x\n\n{block}other note\n", encoding="utf-8")
+        for _ in range(2):  # the second time, the database already exists
+            with database.open_db() as db:
+                item, = database.get_day(db, "2026-01-30")
+                self.assertEqual(database.get_day(db, "2026-01-31"), [])
+            self.assertEqual((item.title, item.sources, item.top_pick, item.notes),
+                             ("A story", ["HN", "Zvi"], True, ["my note", "other note"]))
+
+    async def test_an_error_saves_nothing(self):
+        with self.assertRaises(ZeroDivisionError):
+            with database.open_db() as db:
+                database.insert(db, database.Item("A story", STORY), "2026-01-31")
+                1 / 0
+        with database.open_db() as db:
+            self.assertEqual(database.last_days(db), [])
+
+    async def test_read_only_connection_cannot_write(self):
+        with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+            with database.open_db(read_only=True) as db:
+                database.insert(db, database.Item("A story", STORY), "2026-01-31")
 
 
 class LLMCallTests(Base):
     """The wait between Gemini calls, retries, and giving up."""
 
-    async def call(self, *results):
+    async def call_gemini(self, *results):
         """Run call_llm while Gemini gives these replies or errors, and note the calls and waits."""
         generate = AsyncMock(side_effect=results)
         with patch.object(agent, "client") as client:
@@ -303,27 +469,27 @@ class LLMCallTests(Base):
         return type("Reply", (), {"text": text})()
 
     async def test_first_call_does_not_wait_and_second_does(self):
-        self.assertEqual(await self.call(self.reply(None)), "")
+        self.assertEqual(await self.call_gemini(self.reply(None)), "")
         self.assertEqual(self.waits, [])
-        await self.call(self.reply("ok"))
+        await self.call_gemini(self.reply("ok"))
         self.assertAlmostEqual(self.waits[0], agent.LLM_GAP_SECONDS, delta=0.5)
 
     async def test_retries(self):
         limit = errors.ClientError(429, {"error": {"message": "Please retry in 12.5s."}})
-        self.assertEqual(await self.call(limit, self.reply("ok")), "ok")
+        self.assertEqual(await self.call_gemini(limit, self.reply("ok")), "ok")
         self.assertEqual(self.waits[0], 13.5)
         for problem in (errors.ServerError(503, {}), TimeoutError(), httpx2.ConnectError("down")):
-            self.assertEqual(await self.call(problem, self.reply("ok")), "ok")
+            self.assertEqual(await self.call_gemini(problem, self.reply("ok")), "ok")
 
     async def test_gives_up(self):
         with self.assertRaisesRegex(agent.LLMError, "network error"):
-            await self.call(*[httpx2.ConnectError("down")] * 3)
+            await self.call_gemini(*[httpx2.ConnectError("down")] * 3)
         self.assertEqual(self.calls, 3)
         day = errors.ClientError(429, {"error": {"details": [{"quotaId": "RequestsPerDayPerProject-FreeTier"}]}})
         for error, expected in ((day, "midnight Pacific"),
                                 (errors.ClientError(400, {"error": {"message": "API key not valid."}}), "not valid")):
             with self.assertRaisesRegex(agent.LLMError, expected):
-                await self.call(error)
+                await self.call_gemini(error)
             self.assertEqual(self.calls, 1)
 
 

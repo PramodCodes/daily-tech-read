@@ -7,6 +7,16 @@
 | Date | 2026-12-25 |
 | Based on | "Assignment 3: Daily Tech Read" draft, the source list from the r/artificial thread, and the Session 3 course material (`10_full_agent.py`, Steps 6 and 7, Part 6) |
 
+## Changes for assignment 4
+
+The sections below describe assignment 3. Where they differ, this section counts. The [README](../README.md) describes how it works now.
+
+- **MCP server:** the tools moved from `agent.py` to `mcp_server.py`, and the agent calls them through MCP.
+- **SQLite instead of Markdown:** items are saved in one table, `items`, in `database.py`. A story is stored only once, also across days. This replaces section 9.
+- **Tools:** `save_to_daily_file` became `save_items`. New: `read_items`, `update_item`, `delete_item` and `show_dashboard`, which makes 9 tools.
+- **Safety:** deleting needs the user's approval in the browser, and `--read-only` refuses every change.
+- **Steps:** the agent stops after 15 steps instead of 10.
+
 ## 1. Problem
 
 I keep missing the latest AI trends. An LLM alone can't fix that: its knowledge stops at a training cutoff, so when asked for "this week's" news it makes things up. The agent has to fetch live data with tools.
