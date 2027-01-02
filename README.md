@@ -70,7 +70,7 @@ python agent.py 2>&1 | tee logs/example-1.txt
 
 It starts once the file is on the `main` branch. Before that, in the repo's settings:
 
-1. Under **Secrets and variables > Actions**, add a secret named `GEMINI_API_KEY`.
+1. Under **Secrets and variables > Actions**, add a secret named `GEMINI_API_KEY_FT` with your free-tier key.
 2. Under **Pages**, set **Source** to **GitHub Actions**.
 
 To start a run yourself, open **Actions > Daily news > Run workflow**. Only this job should change `news.db`, because Git can't merge two versions of it.

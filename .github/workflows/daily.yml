@@ -2,7 +2,7 @@
 # GitHub only runs the schedule from the default branch (main).
 #
 # Needs, in the repo's Settings:
-#   Secrets and variables > Actions: a secret named GEMINI_API_KEY
+#   Secrets and variables > Actions: a secret named GEMINI_API_KEY_FT (your free-tier key)
 #   Pages: Source set to "GitHub Actions"
 name: Daily news
 
@@ -38,7 +38,7 @@ jobs:
       # Fails if the agent stops without an answer. The site then stays as it was.
       - name: Find and save today's news
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY_FT }}
         run: >
           python agent.py "Find the 10 best AI stories from the last 24 hours on Hacker News, papers,
           GitHub and blogs. Save them and mark the 3 best."
