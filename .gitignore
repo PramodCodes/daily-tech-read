@@ -1,3 +1,6 @@
 .env
 .venv/
 __pycache__/
+# Your own saved news. news.db is not listed, because the daily website job commits it
+local.db
+local.db-journal

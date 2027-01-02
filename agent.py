@@ -78,7 +78,7 @@ class RunState:
     known_links: set = field(default_factory=set)
     looked: bool = False         # has any tool given a real answer yet? "Nothing is saved" is one too
     found_news: bool = False     # has an internet tool returned items yet?
-    saved: bool = False          # has save_to_daily_file worked, or been refused?
+    saved: bool = False          # has save_items worked, or been refused?
     links_checked: bool = False  # were unknown links already sent back once?
     tools_tried: set = field(default_factory=set)  # tools that ran, even if the website failed
     sources_checked: bool = False  # was the LLM already told about a skipped source once?
@@ -172,20 +172,20 @@ async def call_llm(system_prompt: str, prompt: str) -> str:
 # <TODAY>, <TOOLS> and <SOURCE_IDS> are filled in by build_system_prompt()
 SYSTEM_PROMPT = """# Role
 You are Daily Tech Read, a careful AI news researcher for a busy developer.
-You find recent AI news with tools, save the best items to a file per day, and then report them.
+You find recent AI news with tools, save the best items to a database, and then report them.
 You can also change saved items, and show them to the user on a dashboard.
 You only report what the tools returned. Today's date is <TODAY>.
 
 # How to work
 1. Read the question. Note the topic, the time range, the kinds of sources and how many items.
-   If it is only about saved items, skip steps 2 to 5 and use the file tools and the dashboard.
+   If it is only about saved items, skip steps 2 to 5 and use read_items, update_item, delete_item and the dashboard.
 2. Search, one tool call at a time. If the user names kinds of sources, search every one:
    papers -> get_hf_trending_papers, HN -> search_hn_stories,
    GitHub -> get_new_github_repos, blogs, newsletters, labs or podcasts -> get_feed_posts.
 3. If a tool returns an error, do what the error says, or use another tool.
 4. Choose the items that fit the question best. Prefer new, specific and useful ones.
    Leave out items that are off topic or too old.
-5. Save the chosen items once with save_to_daily_file.
+5. Save the chosen items once with save_items.
 6. If the user asked to update or delete saved items, do that now, one item per call.
 7. If the user asked to see or show the items, or for a dashboard, call show_dashboard last.
 8. Give the final answer. Say what was changed, and what was refused or failed.
@@ -268,8 +268,8 @@ TOOL_WORDS = {
 }
 
 
-# Tools after which the daily file is different
-CHANGES_FILE = ("save_to_daily_file", "update_daily_item", "delete_daily_item")
+# Tools after which the saved items are different
+CHANGES_ITEMS = ("save_items", "update_item", "delete_item")
 
 # "AI news" and "training data" are also everyday words, so they don't count as naming a feed
 UNCLEAR_FEEDS = ("ai_news", "training_data")
@@ -489,7 +489,7 @@ def check_answer(answer) -> str | None:
         return ("No tool has returned anything yet. Search with a tool first, do not answer from memory. "
                 "If the tools keep failing, answer only with what failed.")
     if run.found_news and not run.saved:
-        return "Save the items first with save_to_daily_file."
+        return "Save the items first with save_items."
     if unknown and not run.links_checked:
         # First time: let the LLM fix it. Next time run_agent removes the links.
         run.links_checked = True
@@ -565,7 +565,7 @@ async def run_agent(user_query: str, server: Client, max_iterations: int = 15):
             # Asking for the same thing twice only wastes quota
             if this_call in earlier_calls:
                 problem = "You already have this result. Use it, or try something different."
-            elif tool_name == "save_to_daily_file":
+            elif tool_name == "save_items":
                 problem = check_skipped_sources(user_query, saving=True)
 
             if problem is None:
@@ -574,25 +574,25 @@ async def run_agent(user_query: str, server: Client, max_iterations: int = 15):
                 print(f"→ Result: {result.content}")
                 messages.append({"role": "tool", "content": result.content})
                 bad_call = result.kind == "bad_call"
-                if bad_call and tool_name == "save_to_daily_file":
+                if bad_call and tool_name == "save_items":
                     run.invented_links.update(link for link in find_links(tool_args)
                                               if normalize_url(link) not in run.known_links)
                 run.bad_replies = run.bad_replies + 1 if bad_call else 0
                 run.reply_counts["wrong tool call" if bad_call else "good"] += 1
                 if not bad_call:
                     run.tools_tried.add(tool_name)
-                if tool_name == "save_to_daily_file" and (result.ok or result.kind == "refused"):
+                if tool_name == "save_items" and (result.ok or result.kind == "refused"):
                     run.saved = True  # if refused, the LLM may answer without saving
                 # A failed call isn't remembered, so the LLM may try it again.
                 # A refused one is, so the user isn't asked the same thing twice.
                 if result.ok or result.kind in ("not_found", "refused"):
                     run.looked = True
-                if tool_name in CHANGES_FILE and not bad_call:
+                if tool_name in CHANGES_ITEMS and not bad_call:
                     run.changes.append(f"{tool_name}: {result.content if result.ok else 'NOT DONE, ' + result.kind}")
-                if result.ok and tool_name in CHANGES_FILE:
-                    # The file changed, so it makes sense to read or show it again
+                if result.ok and tool_name in CHANGES_ITEMS:
+                    # The items changed, so it makes sense to read or show it again
                     earlier_calls = {call for call in earlier_calls
-                                     if call[0] not in ("read_daily_file", "show_dashboard")}
+                                     if call[0] not in ("read_items", "show_dashboard")}
                 if result.ok or result.kind == "refused":
                     earlier_calls.add(this_call)
                 continue
@@ -643,7 +643,7 @@ if __name__ == "__main__":
     if client is None:
         sys.exit("GEMINI_API_KEY not set. Create a .env file with GEMINI_API_KEY=your-key-here")
     parser = argparse.ArgumentParser(description="Ask the AI news agent a question.")
-    parser.add_argument("--read-only", action="store_true", help="refuse every tool that changes the daily file")
+    parser.add_argument("--read-only", action="store_true", help="refuse every tool that changes saved items")
     parser.add_argument("question", nargs="*")
     options = parser.parse_args()
     asyncio.run(main(" ".join(options.question) or DEFAULT_QUERY, options.read_only))

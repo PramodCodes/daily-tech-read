@@ -1,6 +1,6 @@
 """
 Daily Tech Read - the MCP server
-It owns every tool the agent uses: internet, daily file (create, read, update, delete) and dashboard.
+It owns every tool the agent uses: internet, saved news (create, read, update, delete) and dashboard.
 
 agent.py starts it for you. To let another MCP client use it:
   python mcp_server.py               every tool, deleting asks for approval
@@ -12,9 +12,8 @@ import inspect
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from datetime import date, timedelta
-from pathlib import Path
 
 import feedparser
 import httpx
@@ -28,28 +27,18 @@ from prefab_ui.components import (Badge, Card, CardContent, Column, DataTable, D
                                   Link, Metric, Muted, Text)
 from prefab_ui.components.charts import BarChart, ChartSeries
 
-from common import FOLDER, SOURCES, ConnectionProblem, clean, normalize_url, retry, to_json
+import database
+from common import SOURCES, ConnectionProblem, clean, normalize_url, retry, to_json
+from database import Item
 
 TOOL_TIMEOUT_SECONDS = 15
-DIGEST_FOLDER = FOLDER / "digests"
 READ_ONLY = False  # True after starting with --read-only
-
-
-@dataclass
-class Item:
-    """One news item, as a tool returned it and as it is saved in the daily file."""
-    title: str
-    url: str = ""
-    sources: list = field(default_factory=list)
-    summary: str = ""
-    top_pick: bool = False
-    notes: list = field(default_factory=list)  # lines you added by hand in the daily file
 
 
 # Every item the tools returned, by normalized link. Links that are not in here were made up
 # by the LLM. The agent starts a new server for each run, so each run starts empty.
 known_items = {}
-declined = set()    # (file, link) of deletes the user said no to, so they are asked only once
+declined = set()    # links of deletes the user said no to, so they are asked only once
 source_status = {}  # source name -> what happened, for the agent's run report
 
 
@@ -64,7 +53,7 @@ class BadCall(Exception):
 
 
 class NotFound(Exception):
-    """The call was fine, but the file or item isn't there. The message says where to look."""
+    """The call was fine, but the day or item isn't there. The message says where to look."""
     kind = "not_found"
 
 
@@ -381,110 +370,49 @@ async def get_new_github_repos(topic: str, days: int) -> str:
 
 
 # ============================================================
-# Daily file - one Markdown file per day, without duplicates
+# Database tools - create, read, update and delete
 # ============================================================
-def merge_items(items: list) -> list:
-    """Return the items without duplicates (same link or same title).
-
-    The first one stays and takes over the other's sources and top pick.
-    """
-    merged = []
-    for item in items:
-        for kept in merged:
-            same_link = item.url and normalize_url(item.url) == normalize_url(kept.url)
-            same_title = " ".join(item.title.lower().split()) == " ".join(kept.title.lower().split())
-            if same_link or same_title:
-                kept.sources += [s for s in item.sources if s not in kept.sources]
-                kept.top_pick = kept.top_pick or item.top_pick
-                break
-        else:  # the loop found no duplicate
-            merged.append(item)
-    return merged
-
-
-def read_items(path: Path) -> list:
-    """Read the items back from a results file, the reverse of write_items.
-
-    Returns an empty list if the file doesn't exist yet.
-    """
-    items = []
-    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
-        if line.startswith("## "):
-            title = line[3:].strip()
-            items.append(Item(title=title.lstrip("⭐ "), top_pick=title.startswith("⭐")))
-        elif not items or not line.strip():
-            continue
-        elif line.startswith("- Link:"):
-            items[-1].url = line[7:].strip()
-        elif line.startswith("- Sources:"):
-            items[-1].sources = [s.strip() for s in line[10:].split(",") if s.strip()]
-        elif line.startswith("- Summary:"):
-            items[-1].summary = line[10:].strip()
-        else:
-            items[-1].notes.append(line)  # keep lines you added by hand
-    return items
-
-
-def write_items(path: Path, items: list):
-    """Write all items to the results file as Markdown, one block per item."""
-    lines = [f"# Daily Tech Read: {path.stem}", ""]
-    for item in items:
-        lines += [
-            f"## {'⭐ ' if item.top_pick else ''}{item.title}",
-            f"- Link: {item.url}",
-            f"- Sources: {', '.join(item.sources)}",
-            f"- Summary: {item.summary}",
-            *item.notes,
-            "",
-        ]
-    path.parent.mkdir(exist_ok=True)
-    path.write_text("\n".join(lines), encoding="utf-8")
-
-
-def day_file(day: str) -> Path:
-    """Return the file of a day, "" meaning today. Only a date is accepted, so no other file can be reached."""
+def check_day(day: str) -> str:
+    """Return the day as "2026-12-27", "" meaning today. Raises BadCall if it isn't a date."""
     try:
-        return DIGEST_FOLDER / f"{date.fromisoformat(day) if day else date.today()}.md"
+        return str(date.fromisoformat(day) if day else date.today())
     except ValueError:
         raise BadCall(f'day must be a date like "{date.today()}", or "" for today. Got {day!r}.')
 
 
-def load_day(day: str) -> tuple[Path, list]:
-    """Return a day's file and its items. Raises NotFound if nothing is saved for that day."""
-    path = day_file(day)
-    items = read_items(path)
+def load_day(day: str) -> tuple[str, list]:
+    """Return a day and its items. Raises NotFound if nothing is saved for that day."""
+    day = check_day(day)
+    with database.open_db(READ_ONLY) as db:
+        items, days = database.get_day(db, day), database.last_days(db)
     if not items:
-        days = sorted(p.stem for p in DIGEST_FOLDER.glob("*.md"))[-5:]
-        raise NotFound(f"Nothing is saved for {path.stem}. "
+        raise NotFound(f"Nothing is saved for {day}. "
                        + (f"Use one of the last saved days: {', '.join(days)}." if days
-                          else "No day is saved yet. Search for news and use save_to_daily_file first."))
-    return path, items
+                          else "No day is saved yet. Search for news and use save_items first."))
+    return day, items
 
 
-def find_item(items: list, url: str, day: str) -> Item:
-    """Return the item with this link, or raise NotFound."""
-    for item in items:
-        if item.url and normalize_url(item.url) == normalize_url(url):
-            return item
-    raise NotFound(f"No item with that link on {day}. Nothing was changed. "
-                   "Call read_daily_file to see the saved links, then try again.")
+def find_item(db, url: str) -> Item:
+    """Return the saved item with this link, or raise NotFound."""
+    item = database.find(db, url)
+    if item is None:
+        raise NotFound("No saved item has that link. Nothing was changed. "
+                       "Call read_items to see the saved links, then try again.")
+    return item
 
 
-# ============================================================
-# File tools - create, read, update and delete
-# ============================================================
 @tool(read_only=False)
-async def save_to_daily_file(items: list) -> str:
-    """Save the chosen items to today's results file.
+async def save_items(items: list) -> str:
+    """Save the chosen items under today's date.
 
-    Use it once, after searching and before the final answer. It merges with items
-    already saved today and skips duplicates.
+    Use it once, after searching and before the final answer. Every story is stored only once:
+    an item already saved today is merged, and one saved on an earlier day stays on that day.
     items: list of {"url": a link copied exactly from a tool result, "top_pick": true or false}
     Titles, sources and summaries are filled in for you.
-    Returns: {file, added, duplicates, total}
-    Example: save_to_daily_file([{"url": "https://example.com/post", "top_pick": true}])
+    Returns: {day, added, duplicates, saved_on_earlier_days: [{title, day}], total}
+    Example: save_items([{"url": "https://example.com/post", "top_pick": true}])
     """
-    if not isinstance(items, list) or not items:
+    if not items:
         raise BadCall('items must be a list with at least 1 item, like [{"url": "https://...", "top_pick": true}].')
     # Check every item first, so a bad one means nothing is saved
     chosen = []
@@ -500,51 +428,47 @@ async def save_to_daily_file(items: list) -> str:
         # A copy, with the text from the tool and only top_pick from the LLM
         chosen.append(replace(known, sources=list(known.sources), top_pick=item["top_pick"]))
 
-    # Merge with what is already saved today, then rewrite the file
-    path = DIGEST_FOLDER / f"{date.today()}.md"
-    saved_before = merge_items(read_items(path))
-    merged = merge_items(saved_before + chosen)
-    write_items(path, merged)
-    added = len(merged) - len(saved_before)
-    return to_json({"file": f"{DIGEST_FOLDER.name}/{path.name}", "added": added,
-                    "duplicates": len(chosen) - added, "total": len(merged)})
+    day = check_day("")
+    with database.open_db() as db:
+        result = database.save(db, chosen, day)
+        total = len(database.get_day(db, day))
+    return to_json({"day": day, **result, "total": total})
 
 
 @tool(read_only=True)
-async def read_daily_file(day: str = "") -> str:
+async def read_items(day: str = "") -> str:
     """Read the items saved on one day. Read-only.
 
     Use it to see what is saved, or to get the link of an item to update or delete.
     day: a date like "2026-01-31", or "" for today
-    Returns: {day, items: [{title, url, sources, summary, top_pick, notes}]}
-    Example: read_daily_file("")
+    Returns: {day, items: [{title, url, sources, summary, top_pick, notes, day}]}
+    Example: read_items("")
     """
-    path, items = load_day(day)
-    return to_json({"day": path.stem, "items": [vars(item) for item in items]})
+    day, items = load_day(day)
+    return to_json({"day": day, "items": [vars(item) for item in items]})
 
 
 @tool(read_only=False)
-async def update_daily_item(url: str, top_pick: bool | None = None, note: str = "", day: str = "") -> str:
+async def update_item(url: str, top_pick: bool | None = None, note: str = "") -> str:
     """Change one saved item: mark or unmark it as a top pick, add a note, or both.
 
-    url: the item's link, copied exactly from read_daily_file or a search result
+    url: the item's link, copied exactly from read_items or a search result
     top_pick: true or false, leave it out to keep it as it is
     note: a short note to add, leave it out for none
-    day: a date like "2026-01-31", or "" for today
-    Returns: {updated, top_pick, notes}
-    Example: update_daily_item("https://example.com/post", true, "Read this first")
+    Returns: {updated, day, top_pick, notes}
+    Example: update_item("https://example.com/post", true, "Read this first")
     """
-    note = clean(note, 300)  # one line, so a note can't look like another item in the file
+    note = clean(note, 300)
     if top_pick is None and not note:
         raise BadCall("Nothing to change. Give top_pick, note, or both.")
-    path, items = load_day(day)
-    item = find_item(items, url, path.stem)
-    if top_pick is not None:
-        item.top_pick = top_pick
-    if note and f"- Note: {note}" not in item.notes:
-        item.notes.append(f"- Note: {note}")
-    write_items(path, items)
-    return to_json({"updated": item.title, "top_pick": item.top_pick, "notes": item.notes})
+    with database.open_db() as db:
+        item = find_item(db, url)
+        if top_pick is not None:
+            item.top_pick = top_pick
+        if note and note not in item.notes:
+            item.notes.append(note)
+        database.update(db, item)
+    return to_json({"updated": item.title, "day": item.day, "top_pick": item.top_pick, "notes": item.notes})
 
 
 async def ask_approval(ctx: Context, question: str):
@@ -560,31 +484,28 @@ async def ask_approval(ctx: Context, question: str):
 
 
 @tool(read_only=False)
-async def delete_daily_item(url: str, ctx: Context, day: str = "") -> str:
+async def delete_item(url: str, ctx: Context) -> str:
     """Delete one saved item. The user is asked for approval first, so just call it.
 
-    url: the item's link, copied exactly from read_daily_file or a search result
-    day: a date like "2026-01-31", or "" for today
-    Returns: {deleted, left}
-    Example: delete_daily_item("https://example.com/post")
+    url: the item's link, copied exactly from read_items or a search result
+    Returns: {deleted, day}
+    Example: delete_item("https://example.com/post")
     """
-    path, items = load_day(day)
-    item = find_item(items, url, path.stem)
-    this_delete = (path, normalize_url(url))
-    if this_delete in declined:
+    with database.open_db() as db:
+        item = find_item(db, url)
+    if normalize_url(url) in declined:
         raise Refused("The user already said no to deleting this, so nothing was changed. "
                       "Don't ask again. Continue with the rest, and tell the user it was not done.")
-    notes = f" Its {len(item.notes)} line(s) of notes are deleted too." if item.notes else ""
+    notes = f" Its {len(item.notes)} note(s) are deleted too." if item.notes else ""
+    # The database is closed while the user decides, so nothing else has to wait
     try:
-        await ask_approval(ctx, f'Delete "{item.title}" ({item.url}) from {path.stem}?{notes}')
+        await ask_approval(ctx, f'Delete "{item.title}" ({item.url}) from {item.day}?{notes}')
     except Refused:
-        declined.add(this_delete)
+        declined.add(normalize_url(url))
         raise
-    # Read the file again, because it may have changed while the user was deciding
-    items = read_items(path)
-    items.remove(find_item(items, url, path.stem))
-    write_items(path, items)
-    return to_json({"deleted": item.title, "left": len(items)})
+    with database.open_db() as db:
+        database.delete(db, find_item(db, url))
+    return to_json({"deleted": item.title, "day": item.day})
 
 
 # ============================================================
@@ -618,7 +539,7 @@ def build_dashboard(day: str, items: list) -> PrefabApp:
                                 Text(plain(item.title))
                             Muted(plain(item.summary))
                             for note in item.notes:
-                                Text(plain(note.removeprefix("- ")))
+                                Text(plain(f"Note: {note}"))
                             Badge(plain(", ".join(item.sources)), variant="secondary")
             Heading("Items per source", level=2)
             BarChart(data=[{"source": f"{plain(name)} ({count})", "items": count} for name, count in per_source.most_common()],
@@ -645,9 +566,9 @@ async def show_dashboard(day: str = "") -> ToolResult:
     Returns: a confirmation. The user sees the page, you don't.
     Example: show_dashboard("")
     """
-    path, items = load_day(day)
-    return ToolResult(to_json({"shown": f"dashboard for {path.stem}", "items": len(items)}),
-                      structured_content=build_dashboard(path.stem, items))
+    day, items = load_day(day)
+    return ToolResult(to_json({"shown": f"dashboard for {day}", "items": len(items)}),
+                      structured_content=build_dashboard(day, items))
 
 
 if __name__ == "__main__":

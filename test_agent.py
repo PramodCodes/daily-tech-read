@@ -4,6 +4,7 @@ Run:  python -m unittest
 """
 import json
 import logging
+import sqlite3
 import tempfile
 import unittest
 import unittest.mock
@@ -17,6 +18,7 @@ from google.genai import errors
 import agent
 import browser
 import common
+import database
 import mcp_server
 
 # Made-up website data
@@ -29,13 +31,13 @@ FEED = b"""<rss version="2.0"><channel><title>x</title>
 
 # Made-up LLM replies
 SEARCH = '{"reason": "r", "tool_name": "search_hn_stories", "tool_arguments": {"keyword": "agent", "hours": 24}}'
-SAVE = json.dumps({"reason": "r", "tool_name": "save_to_daily_file",
+SAVE = json.dumps({"reason": "r", "tool_name": "save_items",
                    "tool_arguments": {"items": [{"url": STORY, "top_pick": True}]}})
 ANSWER = json.dumps({"reason": "r", "answer": f"1. [A story]({STORY})."})
 
 
 class Base(unittest.IsolatedAsyncioTestCase):
-    """Shared setup: fake websites, no real waiting, no printing, and a temporary digests folder."""
+    """Shared setup: fake websites, no real waiting, no printing, and a temporary database."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -54,7 +56,8 @@ class Base(unittest.IsolatedAsyncioTestCase):
             return self.site(request)
 
         for patcher in (
-            patch.object(mcp_server, "DIGEST_FOLDER", self.folder / "digests"),
+            patch.object(database, "DB_FILE", self.folder / "test.db"),
+            patch.object(database, "OLD_DIGESTS", self.folder / "digests"),
             patch.object(common.asyncio, "sleep", self.sleep),
             patch.object(mcp_server.httpx, "AsyncClient", lambda **kw: real_client(
                 transport=httpx.MockTransport(answer_request), **kw)),
@@ -73,6 +76,11 @@ class Base(unittest.IsolatedAsyncioTestCase):
         mcp_server.known_items.clear()
         mcp_server.source_status.clear()
         mcp_server.declined.clear()
+
+    def saved(self):
+        """Return today's saved items."""
+        with database.open_db() as db:
+            return database.get_day(db, str(agent.date.today()))
 
     async def call(self, name, args):
         """Call one tool through MCP, the way the agent does."""
@@ -184,13 +192,13 @@ class LoopTests(Base):
 
 class SavedItemsTests(Base):
     """Prompts that change saved items, need approval, or show the dashboard."""
-    DELETE = json.dumps({"tool_name": "delete_daily_item", "tool_arguments": {"url": STORY}})
+    DELETE = json.dumps({"tool_name": "delete_item", "tool_arguments": {"url": STORY}})
     SHOW = '{"tool_name": "show_dashboard", "tool_arguments": {}}'
 
     async def test_one_prompt_uses_internet_file_and_dashboard(self):
         self.site = lambda request: httpx.Response(200, json={"hits": HN["hits"] + [
             {"title": "Other", "url": "https://example.com/other", "objectID": "2"}]})
-        save = json.dumps({"tool_name": "save_to_daily_file", "tool_arguments": {"items": [
+        save = json.dumps({"tool_name": "save_items", "tool_arguments": {"items": [
             {"url": STORY, "top_pick": False}, {"url": "https://example.com/other", "top_pick": True}]}})
         answer = await self.run_replies(SEARCH, save, self.DELETE, ANSWER, self.SHOW, ANSWER,
                                         query="Find news, delete one, show a dashboard")
@@ -209,8 +217,8 @@ class SavedItemsTests(Base):
 
     async def test_declined_delete_stays_declined_with_other_arguments(self):
         self.approve.return_value = False
-        again = json.dumps({"tool_name": "delete_daily_item", "tool_arguments": {
-            "url": STORY + "/", "day": str(agent.date.today())}})
+        again = json.dumps({"tool_name": "delete_item", "tool_arguments": {
+            "url": STORY + "/"}})
         await self.run_replies(SEARCH, SAVE, self.DELETE, again, ANSWER)
         self.assertEqual(self.approve.await_count, 1)
         self.assertIn("already said no", self.prompts[4])
@@ -231,7 +239,7 @@ class SavedItemsTests(Base):
         self.approve.return_value = False
         await self.run_replies(SEARCH, SAVE, self.DELETE, '{"answer": "I deleted it."}')
         self.assertIn('"added": 1', agent.run.changes[0])
-        self.assertEqual(agent.run.changes[1], "delete_daily_item: NOT DONE, refused")
+        self.assertEqual(agent.run.changes[1], "delete_item: NOT DONE, refused")
 
     async def test_dashboard_that_did_not_open_is_reported(self):
         for problem in ({"return_value": False}, {"side_effect": OSError("no port")}):
@@ -247,7 +255,7 @@ class SavedItemsTests(Base):
         with patch.object(mcp_server, "READ_ONLY", True):
             self.assertIsNotNone(await self.run_replies(SEARCH, SAVE, ANSWER))
         self.assertIn("read-only", self.prompts[2])
-        self.assertFalse((self.folder / "digests").exists())
+        self.assertEqual(self.saved(), [])
 
     async def test_changed_file_can_be_shown_again(self):
         await self.run_replies(SEARCH, SAVE, self.SHOW, self.SHOW, SAVE.replace("true", "false"), self.SHOW, ANSWER)
@@ -345,9 +353,9 @@ class ToolTests(Base):
             ("get_feed_posts", {"sources": ["zvi"], "limit": "five"}, "'limit': Input should be a valid integer"),
             ("get_hf_trending_papers", {"limit": True}, "valid integer"),
             ("get_new_github_repos", {"topic": "AI agents", "days": 7}, "ai-agents"),
-            ("save_to_daily_file", {"items": []}, "at least 1"),
-            ("save_to_daily_file", {"items": [{"top_pick": True}]}, "Item 1 has no url"),
-            ("save_to_daily_file", {"items": [{"url": "https://fake.com", "top_pick": True}]}, "not returned by any"),
+            ("save_items", {"items": []}, "at least 1"),
+            ("save_items", {"items": [{"top_pick": True}]}, "Item 1 has no url"),
+            ("save_items", {"items": [{"url": "https://fake.com", "top_pick": True}]}, "not returned by any"),
         ):
             self.assertIn(expected, await self.error(name, args))
         self.assertEqual(self.requests, [])
@@ -381,15 +389,15 @@ class ToolTests(Base):
         self.assertIn("KeyError", await self.error("search_hn_stories", {"keyword": "x", "hours": 1}))
 
 
-class DailyFileTests(Base):
+class DatabaseTests(Base):
     """Saving, merging and removing duplicates."""
 
     async def save(self, *items):
         """Save (url, top_pick) pairs and return the tool's result."""
         return json.loads((await self.call(
-            "save_to_daily_file", {"items": [{"url": u, "top_pick": t} for u, t in items]})).content)
+            "save_items", {"items": [{"url": u, "top_pick": t} for u, t in items]})).content)
 
-    async def test_second_run_merges_into_one_file(self):
+    async def test_second_run_on_the_same_day_merges(self):
         mcp_server.remember("A story", STORY, "Hacker News", "s")
         mcp_server.remember("Other", "https://example.com/other", "GitHub", "")
         self.assertEqual((await self.save((STORY, False)))["added"], 1)
@@ -402,19 +410,44 @@ class DailyFileTests(Base):
                                  ("https://example.com/third", False))
         self.assertEqual((result["added"], result["duplicates"], result["total"]), (1, 2, 2))
 
-        files = list((self.folder / "digests").iterdir())
-        self.assertEqual(len(files), 1)
-        first = mcp_server.read_items(files[0])[0]
+        first = self.saved()[0]
         self.assertEqual((first.title, first.url, first.summary, first.top_pick),
                          ("A story", STORY, "s", True))
         self.assertEqual(first.sources, ["Hacker News", "Techmeme", "Zvi"])
 
-    async def test_notes_added_by_hand_are_kept(self):
+    async def test_story_from_an_earlier_day_is_not_repeated(self):
+        with database.open_db() as db:
+            database.insert(db, database.Item("A story", STORY), "2026-01-31")
         mcp_server.remember("A story", STORY, "Hacker News", "s")
-        path = self.folder / "digests" / (await self.save((STORY, False)))["file"].split("/")[1]
-        path.write_text(path.read_text(encoding="utf-8") + "my note\n", encoding="utf-8")
-        await self.save((STORY, False))
-        self.assertIn("my note", path.read_text(encoding="utf-8"))
+        result = await self.save((STORY, True))
+        self.assertEqual((result["added"], result["total"]), (0, 0))
+        self.assertEqual(result["saved_on_earlier_days"], [{"title": "A story", "day": "2026-01-31"}])
+
+    async def test_old_digests_are_copied_once(self):
+        folder = self.folder / "digests"
+        folder.mkdir()
+        block = f"## ⭐ A story\n- Link: {STORY}\n- Sources: HN, Zvi\n- Summary: s\n"
+        (folder / "2026-01-30.md").write_text(f"# x\n\n{block}my note\n", encoding="utf-8")
+        (folder / "2026-01-31.md").write_text(f"# x\n\n{block}other note\n", encoding="utf-8")
+        for _ in range(2):  # the second time, the database already exists
+            with database.open_db() as db:
+                item, = database.get_day(db, "2026-01-30")
+                self.assertEqual(database.get_day(db, "2026-01-31"), [])
+            self.assertEqual((item.title, item.sources, item.top_pick, item.notes),
+                             ("A story", ["HN", "Zvi"], True, ["my note", "other note"]))
+
+    async def test_an_error_saves_nothing(self):
+        with self.assertRaises(ZeroDivisionError):
+            with database.open_db() as db:
+                database.insert(db, database.Item("A story", STORY), "2026-01-31")
+                1 / 0
+        with database.open_db() as db:
+            self.assertEqual(database.last_days(db), [])
+
+    async def test_read_only_connection_cannot_write(self):
+        with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+            with database.open_db(read_only=True) as db:
+                database.insert(db, database.Item("A story", STORY), "2026-01-31")
 
 
 class LLMCallTests(Base):

@@ -1,6 +1,6 @@
 # daily-tech-read
 
-An AI news agent in plain Python. It calls Gemini in a loop, fetches live news with tools, prints every step, and saves the best items to one Markdown file per day.
+An AI news agent in plain Python. It calls Gemini in a loop, fetches live news with tools, prints every step, and saves the best items to a SQLite database.
 
 The tools live in an MCP server. It can search the internet, manage the saved items, and show them on a [Prefab](https://prefab.prefect.io/docs/welcome) dashboard in your browser.
 
@@ -8,6 +8,7 @@ The tools live in an MCP server. It can search the internet, manage the saved it
 |---|---|
 | `agent.py` | The Gemini loop. Starts the MCP server and calls its tools |
 | `mcp_server.py` | Every tool, the permissions and the error messages |
+| `database.py` | The SQLite table and everything that reads or changes it |
 | `browser.py` | Opens the dashboard and the approval card in a browser tab |
 | `common.py` | Small helpers that the others share |
 
@@ -37,13 +38,21 @@ python agent.py "Any new open-source LLM repos this week?"
 python agent.py --read-only "Show me today's dashboard"
 ```
 
-One question that uses the internet, the file and the dashboard:
+One question that uses the internet, the database and the dashboard:
 
 ```
-python agent.py "Find the top 5 AI agent stories this week on Hacker News and GitHub, save them to today's file, delete the least useful one, and show me the rest on a dashboard."
+python agent.py "Find the top 5 AI agent stories this week on Hacker News and GitHub, save them, delete the least useful one, and show me the rest on a dashboard."
 ```
 
-Results go to `digests/YYYY-MM-DD.md`. A second run on the same day merges into that file and skips duplicates.
+Results go to the SQLite file `local.db`, which Git ignores. Every story is stored only once: a second run on the same day merges duplicates, and a story saved on an earlier day stays on that day. Set `NEWS_DB=news.db` to use another file, for example in a daily website job that commits it.
+
+If you have Markdown files in `digests/` from before the database, the first run copies their items. The files themselves are not changed.
+
+To look at the data without the agent:
+
+```
+python -m sqlite3 local.db "SELECT day, top_pick, title FROM items ORDER BY day DESC, id"
+```
 
 Each run ends with a report: which sources worked or failed, how many LLM replies were good or bad, and which invented links were blocked. It can't tell whether the wording of the answer is accurate, so check important items at their link.
 
@@ -62,10 +71,10 @@ python agent.py 2>&1 | tee logs/example-1.txt
 | Internet | `search_hn_stories` | Recent Hacker News stories for a keyword |
 | Internet | `get_hf_trending_papers` | Popular papers on Hugging Face |
 | Internet | `get_new_github_repos` | Most-starred new GitHub repos for a topic |
-| File: create | `save_to_daily_file` | Saves chosen items to today's file |
-| File: read | `read_daily_file` | Returns the items saved on a day |
-| File: update | `update_daily_item` | Changes an item's top pick or adds a note |
-| File: delete | `delete_daily_item` | Deletes one item, after you approve |
+| Database: create | `save_items` | Saves chosen items under today's date |
+| Database: read | `read_items` | Returns the items saved on a day |
+| Database: update | `update_item` | Changes an item's top pick or adds a note |
+| Database: delete | `delete_item` | Deletes one item, after you approve |
 | UI | `show_dashboard` | Shows a day's items on a Prefab page |
 
 The dashboard tab keeps working after the agent ends, but it can't be reloaded. Ask for it again instead.
@@ -73,13 +82,13 @@ The dashboard tab keeps working after the agent ends, but it can't be reloaded. 
 ## Safety
 
 - **Approval:** before deleting, a card opens in your browser and names the exact item. If you decline, or don't answer within 2 minutes, nothing is deleted.
-- **Read-only:** with `--read-only`, the server refuses to save, update or delete. The LLM can't get around this.
-- **Limits:** only links that a tool really returned can be saved. The file tools accept a date, never a file path.
-- **Errors:** every error tells the LLM what to do next, such as "Call read_daily_file to see the saved links, then try again."
+- **Read-only:** with `--read-only`, the server refuses to save, update or delete, and SQLite blocks changes too. The LLM can't get around this.
+- **Limits:** only links that a tool really returned can be saved. Values from websites or the LLM are never run as SQL.
+- **Errors:** every error tells the LLM what to do next, such as "Call read_items to see the saved links, then try again."
 
 ## Examples
 
-These logs are from assignment 3, before the MCP server. Each log shows the question, every LLM reply, tool call and result, and the final answer.
+These logs are from assignment 3, before the MCP server and the database. `save_to_daily_file` is now called `save_items`. Each log shows the question, every LLM reply, tool call and result, and the final answer.
 
 | Question | Tools the agent used, in order | Log |
 |---|---|---|
